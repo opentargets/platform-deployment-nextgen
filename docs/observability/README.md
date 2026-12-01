@@ -259,6 +259,14 @@ always shows the cluster it is deployed in.
 
 ## Alerting
 
+The **High CPU load** rule monitors individual containers in Platform API pods
+(`.*platform-api-.*`). It divides each container's 5-minute CPU usage rate by its
+CPU limit from `kube_pod_container_resource_limits`, matching on namespace, pod,
+and container. Containers with missing or zero CPU limits are excluded.
+The rule fires when this ratio remains above **80% for 10 minutes**, evaluated
+every **1 minute** in the `CPU` group. The memory rule retains its 5-minute
+evaluation interval in the separate `Alert` group.
+
 Grafana provisions the **OT Slack** contact point from
 `grafana.alerting.contactpoints.yaml` in the shared values.
 
