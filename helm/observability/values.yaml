@@ -41,7 +41,20 @@ prometheus:
                   operator: In
                   values:
                     - ops
+  configmapReload:
+    prometheus:
+      resources:
+        requests:
+          memory: 16Mi
+        limits:
+          memory: 64Mi   
   server:
+    resources:
+      requests:
+        cpu: 1000m
+        memory: 4Gi
+      limits:
+        memory: 6Gi
     persistentVolume:
       enabled: true
       size: 30Gi
@@ -661,6 +674,7 @@ loki:
                   values:
                     - ops
   chunksCache:
+    allocatedMemory: 2048
     tolerations:
       - key: 'workload'
         operator: 'Equal'
@@ -678,6 +692,7 @@ loki:
                   values:
                     - ops
   resultsCache:
+    allocatedMemory: 512
     tolerations:
       - key: 'workload'
         operator: 'Equal'
@@ -714,6 +729,12 @@ loki:
   deploymentMode: SingleBinary
 
   singleBinary:
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        memory: 2Gi
     replicas: 1
     persistence:
       storageClass: hyperdisk-balanced
