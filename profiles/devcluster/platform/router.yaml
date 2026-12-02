@@ -14,7 +14,7 @@ gcp:
 # No preSharedCerts: GKE attaches the router's own ManagedCertificates through the Ingress's
 # pre-shared-cert annotation, which the router Application ignores (argocd/*-router.yaml).
 # Keep both colours available for validation and rollback during migration.
-stagingEnabled: true
+stagingEnabled: false
 frontend:
   enabled: true
 # Release hostnames (<YYMM>.<subdomain>, api.<YYMM>.<subdomain>): see docs/release-subdomains.md.

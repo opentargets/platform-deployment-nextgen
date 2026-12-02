@@ -2,6 +2,7 @@
 	bootstrap-argocd-dev deploy-argocd-dev-platform deploy-argocd-dev-platform-router deploy-argocd-dev-ppp \
 	bootstrap-argocd-prod deploy-argocd-prod-platform deploy-argocd-prod-platform-router deploy-argocd-prod-ppp deploy-argocd-prod-ppp-router \
 	invalidate-cdn-prod-platform invalidate-cdn-prod-ppp \
+	wait-appset-dev-platform wait-appset-dev-ppp wait-appset-prod-platform wait-appset-prod-ppp \
 	deploy-observability-dev deploy-observability-prod \
 	port-forward-prometheus port-forward-grafana port-forward-argocd \
 	create-cluster-local delete-cluster-local tunnel-local refresh-secrets-local \
@@ -25,6 +26,7 @@ help:
 	@echo "  deploy-argocd-prod-ppp             - ARGO — Apply ppp colours, show the diff, sync after typing confirm"
 	@echo "  deploy-argocd-prod-ppp-router      - ARGO — Apply ppp router, show the diff, sync after typing confirm"
 	@echo "  invalidate-cdn-prod-{platform,ppp} - CDN  — Clear cached /config.js (run by the four targets above after a sync)"
+	@echo "  wait-appset-{dev,prod}-{platform,ppp} - ARGO — Wait until the colour apps carry the router profile on main (run by the colour targets)"
 	@echo
 	@echo "  deploy-observability-dev   - HELM — Deploy observability stack to the development cluster using Helm"
 	@echo "  deploy-observability-prod  - HELM — Deploy observability stack to the production cluster using Helm"
@@ -59,6 +61,49 @@ define CLUSTER_CONTEXT_CHECK
 	fi;
 endef
 
+APPSET_WAIT_TRIES ?= 60
+APPSET_WAIT_INTERVAL ?= 5
+
+# $(1) = env (devcluster|production), $(2) = product. The colour ApplicationSet copies
+# prodColour, stagingEnabled and releaseHosts.enabled from the router profile on main, but
+# only when it next polls git. Syncing a colour before then deploys the old values and
+# leaves it OutOfSync. So: ask the ApplicationSet to refresh, then wait until both colour
+# Applications carry the values from main.
+define WAIT_APPSET_PARAMS
+	@git fetch -q origin main
+	@WANT=$$(git show origin/main:profiles/$(1)/$(2)/router.yaml | ruby -ryaml -e \
+		'p = YAML.safe_load($$stdin.read); puts "prodColour=#{p["prodColour"]} stagingEnabled=#{p["stagingEnabled"]} releaseHosts=#{p.dig("releaseHosts", "enabled")}"') && \
+	echo "waiting for ApplicationSet $(1)-$(2) to pass: $$WANT" && \
+	kubectl annotate applicationset $(1)-$(2) -n argocd argocd.argoproj.io/application-set-refresh=true --overwrite >/dev/null && \
+	for try in $$(seq 1 $(APPSET_WAIT_TRIES)); do \
+		OK=1; \
+		for colour in blue green; do \
+			HAVE=$$(kubectl get application $(1)-$(2)-$$colour -n argocd -o jsonpath='{range .spec.source.helm.parameters[*]}{.name}={.value}{" "}{end}'); \
+			for kv in $$WANT; do case " $$HAVE " in *" $$kv "*) ;; *) OK=0 ;; esac; done; \
+		done; \
+		if [ $$OK = 1 ]; then exit 0; fi; \
+		sleep $(APPSET_WAIT_INTERVAL); \
+	done; \
+	echo "ApplicationSet $(1)-$(2) still doesn't pass $$WANT. Is that router profile pushed to main?" >&2; \
+	exit 1
+endef
+
+wait-appset-dev-platform:
+	@$(call CLUSTER_CONTEXT_CHECK,dev)
+	$(call WAIT_APPSET_PARAMS,devcluster,platform)
+
+wait-appset-dev-ppp:
+	@$(call CLUSTER_CONTEXT_CHECK,dev)
+	$(call WAIT_APPSET_PARAMS,devcluster,ppp)
+
+wait-appset-prod-platform:
+	@$(call CLUSTER_CONTEXT_CHECK,production)
+	$(call WAIT_APPSET_PARAMS,production,platform)
+
+wait-appset-prod-ppp:
+	@$(call CLUSTER_CONTEXT_CHECK,production)
+	$(call WAIT_APPSET_PARAMS,production,ppp)
+
 # ----------------------------------------------------------------------------------------------------------------------
 # ArgoCD
 #
@@ -82,6 +127,7 @@ deploy-argocd-dev-platform:
 	kubectl apply -f ./argocd/devcluster-platform-appset.yaml
 	kubectl wait -n argocd --for=create application/devcluster-platform-blue --timeout=120s
 	kubectl wait -n argocd --for=create application/devcluster-platform-green --timeout=120s
+	$(call WAIT_APPSET_PARAMS,devcluster,platform)
 	argocd app wait devcluster-platform-blue devcluster-platform-green --operation --timeout 900
 	argocd app sync devcluster-platform-blue --prune
 	argocd app sync devcluster-platform-green --prune
@@ -98,6 +144,7 @@ deploy-argocd-dev-ppp:
 	kubectl apply -f ./argocd/devcluster-ppp-appset.yaml
 	kubectl wait -n argocd --for=create application/devcluster-ppp-blue --timeout=120s
 	kubectl wait -n argocd --for=create application/devcluster-ppp-green --timeout=120s
+	$(call WAIT_APPSET_PARAMS,devcluster,ppp)
 	argocd app wait devcluster-ppp-blue devcluster-ppp-green --operation --timeout 900
 	argocd app sync devcluster-ppp-blue --prune
 	argocd app sync devcluster-ppp-green --prune
@@ -127,6 +174,7 @@ define ARGOCD_PROD_COLOURS
 	kubectl apply -f ./argocd/production-$(1)-appset.yaml
 	kubectl wait -n argocd --for=create application/production-$(1)-blue --timeout=120s
 	kubectl wait -n argocd --for=create application/production-$(1)-green --timeout=120s
+	$(call WAIT_APPSET_PARAMS,production,$(1))
 	@PROD=$$(kubectl get application -n argocd -l role=prod -o name | grep -o 'production-$(1)-[a-z]*$$'); \
 	IDLE=$$(kubectl get application -n argocd -l role=staging -o name | grep -o 'production-$(1)-[a-z]*$$'); \
 	echo "live: $$PROD  idle: $$IDLE"; \
