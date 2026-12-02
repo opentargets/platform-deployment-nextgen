@@ -73,8 +73,8 @@ resources:
       memory: 6Gi
       cpu: 500m
     limits:
-      memory: 8Gi
-      cpu: 2000m
+      memory: 16Gi
+      cpu: 4000m
 
 security:
   rateLimiterWhitelist: []
