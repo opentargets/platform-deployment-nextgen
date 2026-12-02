@@ -16,6 +16,8 @@ webapp:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-webapp/platform-webapp:26.9.1
 api:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-api/platform-api:26.9.0
+  # Scala API: see docs/release-subdomains.md. Remove when this colour gets a Rust release.
+  legacy: true
 aiapi:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/ot-ai-api/ot-ai-api:0.0.13
   gcpServiceAccount: production-platform-aiapi

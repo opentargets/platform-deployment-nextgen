@@ -77,6 +77,25 @@
       "type": "boolean",
       "description": "The ApplicationSet passes this to platform to pause the non-prod colour; paused staging proxies use a process-only readiness probe."
     },
+    "releaseHosts": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Serve <YYMM>.<subdomain> and api.<YYMM>.<subdomain> for each running colour's release, bound to that colour, and pin api.<subdomain>/api/v4 to a running legacy (Scala) colour. Requires colourProfiles. The ApplicationSets also pass it to the colours."
+        }
+      },
+      "additionalProperties": false
+    },
+    "colourProfiles": {
+      "type": "object",
+      "description": "The blue and green colour profiles as YAML strings, passed with --set-file (fileParameters). Only release and api.legacy are read.",
+      "properties": {
+        "blue": { "type": "string" },
+        "green": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "replicas": {
       "type": "integer",
       "minimum": 1,

@@ -8,16 +8,39 @@
 {{- $noCdnBackend := printf "%s-backendconfig-no-cdn" $routerNamespace }}
 {{- $stagingCdnBackend := printf "%s-backendconfig-staging-cdn" $routerNamespace }}
 {{- $stagingNoCdnBackend := printf "%s-backendconfig-staging-no-cdn" $routerNamespace }}
+{{- $subdomain := include "subdomain" . }}
+{{- $releases := list }}
+{{- $legacyColour := "" }}
+{{- if (.Values.releaseHosts).enabled }}
+{{- $releases = include "router.releases" . | fromJsonArray }}
+{{- $legacyColour = include "router.legacyColour" . }}
+{{- end }}
 
 {{- range list
-  (dict "name" "webapp-prod"    "upstream" (printf "%s-webapp.%s.svc.cluster.local:8080" $prodNamespace $prodNamespace)       "backend" $cdnBackend)
-  (dict "name" "api-prod"       "upstream" (printf "%s-api.%s.svc.cluster.local:8080" $prodNamespace $prodNamespace)          "backend" $noCdnBackend "userAgentRules" true)
+  (dict "name" "webapp-prod"    "upstream" (printf "%s-webapp.%s.svc.cluster.local:8080" $prodNamespace $prodNamespace)       "backend" $cdnBackend "component" "webapp" "hostPrefix" "")
+  (dict "name" "api-prod"       "upstream" (printf "%s-api.%s.svc.cluster.local:8080" $prodNamespace $prodNamespace)          "backend" $noCdnBackend "userAgentRules" true "component" "api" "hostPrefix" "api.")
   (dict "name" "webapp-staging" "upstream" (printf "%s-webapp.%s.svc.cluster.local:8080" $stagingNamespace $stagingNamespace) "backend" $stagingCdnBackend)
   (dict "name" "api-staging"    "upstream" (printf "%s-api.%s.svc.cluster.local:8080" $stagingNamespace $stagingNamespace)    "backend" $stagingNoCdnBackend "userAgentRules" true)
   (dict "name" "aiapi-prod"     "upstream" (printf "%s-aiapi.%s.svc.cluster.local:8080" $prodNamespace $prodNamespace)         "backend" $noCdnBackend "streaming" true)
   (dict "name" "aiapi-staging"  "upstream" (printf "%s-aiapi.%s.svc.cluster.local:8080" $stagingNamespace $stagingNamespace)   "backend" $stagingNoCdnBackend "streaming" true)
 }}
-{{- $config := include "router.proxyConfig" (dict "upstream" .upstream "security" $.Values.security "streaming" (.streaming | default false) "userAgentRules" (.userAgentRules | default false)) }}
+{{- $proxy := . }}
+{{- /* Release hostnames reach the prod Services and pick a fixed colour by server_name, so
+       they stay on their release whichever colour is live. */}}
+{{- $releaseServers := list }}
+{{- if .component }}
+{{- range $releases }}
+{{- $ns := printf "%s-%s-%s" $.Values.envPrefix .colour $.Values.product }}
+{{- $rewrite := ternary "rewrite ^/graphql(.*)$ /api/v4/graphql$1 break;" "" (and .legacy (eq $proxy.component "api")) }}
+{{- $releaseServers = append $releaseServers (dict "name" (printf "%s%s.%s" $proxy.hostPrefix .id $subdomain) "upstream" (printf "%s-%s.%s.svc.cluster.local:8080" $ns $proxy.component $ns) "rewrite" $rewrite) }}
+{{- end }}
+{{- end }}
+{{- $legacyUpstream := "" }}
+{{- if and $legacyColour (eq .name "api-prod") }}
+{{- $ns := printf "%s-%s-%s" $.Values.envPrefix $legacyColour $.Values.product }}
+{{- $legacyUpstream = printf "%s-api.%s.svc.cluster.local:8080" $ns $ns }}
+{{- end }}
+{{- $config := include "router.proxyConfig" (dict "upstream" .upstream "security" $.Values.security "streaming" (.streaming | default false) "userAgentRules" (.userAgentRules | default false) "releaseServers" $releaseServers "legacyUpstream" $legacyUpstream) }}
 ---
 apiVersion: v1
 kind: ConfigMap

@@ -11,6 +11,14 @@
 {{- $sslCertName := printf "%s-ssl-cert" $routerNamespace }}
 {{- $sslCertFallbackName := printf "%s-ssl-cert-fallback" $routerNamespace }}
 {{- $ingressName := printf "%s-ingress" $routerNamespace }}
+{{- $releases := list }}
+{{- if (.Values.releaseHosts).enabled }}
+{{- $releases = include "router.releases" . | fromJsonArray }}
+{{- end }}
+{{- $certNames := list $sslCertName $sslCertFallbackName }}
+{{- range $releases }}
+{{- $certNames = append $certNames (printf "%s-%s" $sslCertName .id) }}
+{{- end }}
 ---
 apiVersion: compute.cnrm.cloud.google.com/v1beta1
 kind: ComputeAddress
@@ -160,6 +168,23 @@ spec:
   managedZoneRef:
     external: {{ .Values.dnsZone }}
 {{ include "router.dnsTarget" (dict "Values" $.Values "computeAddressName" $computeAddressName "namespace" $namespace) | indent 2 }}
+{{- range $releases }}
+{{- range list (dict "suffix" "webapp" "id" .id "host" (printf "%s.%s" .id $prodSubdomain)) (dict "suffix" "api" "id" .id "host" (printf "api.%s.%s" .id $prodSubdomain)) }}
+---
+apiVersion: dns.cnrm.cloud.google.com/v1beta1
+kind: DNSRecordSet
+metadata:
+  name: {{ $routerNamespace }}-dnsrecordset-{{ .suffix }}-{{ .id }}
+  namespace: {{ $dnsNamespace }}
+spec:
+  name: {{ .host }}.
+  type: A
+  ttl: 300
+  managedZoneRef:
+    external: {{ $.Values.dnsZone }}
+{{ include "router.dnsTarget" (dict "Values" $.Values "computeAddressName" $computeAddressName "namespace" $namespace) | indent 2 }}
+{{- end }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: networking.gke.io/v1
@@ -201,6 +226,19 @@ spec:
     - genetics.{{ .Values.domain }}
     - www.genetics.{{ .Values.domain }}
     {{- end }}
+{{- /* One certificate per release, so adding or removing a release never reissues the two above. */}}
+{{- range $releases }}
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: {{ $sslCertName }}-{{ .id }}
+  namespace: {{ $namespace }}
+spec:
+  domains:
+    - {{ .id }}.{{ $prodSubdomain }}
+    - api.{{ .id }}.{{ $prodSubdomain }}
+{{- end }}
 ---
 apiVersion: networking.gke.io/v1beta1
 kind: FrontendConfig
@@ -220,7 +258,7 @@ metadata:
   namespace: {{ $namespace }}
   annotations:
     kubernetes.io/ingress.global-static-ip-name: {{ $computeAddressName }}
-    networking.gke.io/managed-certificates: {{ $sslCertName }},{{ $sslCertFallbackName }}
+    networking.gke.io/managed-certificates: {{ join "," $certNames }}
     {{- if .Values.preSharedCerts }}
     ingress.gcp.kubernetes.io/pre-shared-cert: {{ join "," .Values.preSharedCerts }}
     {{- end }}
@@ -330,4 +368,26 @@ spec:
                 name: aiapi-staging
                 port:
                   number: 8080
+    {{- range $releases }}
+    - host: {{ .id }}.{{ $prodSubdomain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: webapp-prod
+                port:
+                  number: 8080
+    - host: api.{{ .id }}.{{ $prodSubdomain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: api-prod
+                port:
+                  number: 8080
+    {{- end }}
 {{- end }}

@@ -159,12 +159,15 @@ endef
 
 # $(1) = product, $(2) = its public hostname. The webapp backends sit behind Cloud CDN, and
 # /config.js carries each lane's API URLs and GTM id, so after a webapp release or a colour
-# swap the cached copy must go, for the live and the staging hostname alike.
+# swap the cached copy must go, for the live and the staging hostname alike, and for the
+# webapp release hostnames (<YYMM>.<subdomain>) the live Ingress currently serves.
 define INVALIDATE_CDN_PROD
 	@$(call CLUSTER_CONTEXT_CHECK,production)
 	@URLMAP=$$(kubectl get ingress production-$(1)-ingress -n production-$(1)-router -o jsonpath='{.metadata.annotations.ingress\.kubernetes\.io/url-map}') && \
 	test -n "$$URLMAP" && \
-	for host in $(2) staging.$(2); do \
+	RELEASE_HOSTS=$$(kubectl get ingress production-$(1)-ingress -n production-$(1)-router -o jsonpath='{.spec.rules[*].host}' | \
+		tr ' ' '\n' | grep -E '^[0-9]{4}\.$(subst .,\.,$(2))$$' || true) && \
+	for host in $(2) staging.$(2) $$RELEASE_HOSTS; do \
 		gcloud compute url-maps invalidate-cdn-cache "$$URLMAP" --path "/config.js" --host "$$host" \
 			--global --async --project=open-targets-prod || exit 1; \
 	done

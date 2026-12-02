@@ -23,6 +23,16 @@ product: {{ .Values.product }}
 {{- end -}}
 {{- end }}
 
+# releaseId returns the release without its dot (26.12 -> 2612), the label in the release hostnames
+# (<id>.<subdomain>, api.<id>.<subdomain>). The router builds the same names from the same profile.
+{{- define "releaseId" -}}
+{{- $release := toString .Values.release -}}
+{{- if not (regexMatch "^[0-9]{2}\\.[0-9]{2}$" $release) -}}
+{{- fail (printf "releaseHosts: release %q is not YY.MM, so it has no release hostname" $release) -}}
+{{- end -}}
+{{- replace "." "" $release -}}
+{{- end -}}
+
 # ports and paths
 {{- define "ports.dns"                -}}53{{- end -}}
 {{- define "ports.apiproxy"           -}}8081{{- end -}}

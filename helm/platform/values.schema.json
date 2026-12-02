@@ -65,6 +65,10 @@
       "type": "boolean",
       "description": "Mirrors the router profile's stagingEnabled. When false, the colour that isn't `prodColour` is paused automatically."
     },
+    "releaseHosts": {
+      "type": "boolean",
+      "description": "Mirrors the router profile's releaseHosts.enabled. When true, a non-legacy colour's webapp calls https://api.<YYMM>.<subdomain>/graphql, and the AI API also allows https://<YYMM>.<subdomain> as an origin. Requires a YY.MM release."
+    },
     "release": {
       "type": "string",
       "description": "The data release name (e.g., `25.09`).",
@@ -271,6 +275,10 @@
           "type": "string",
           "enum": ["trace", "debug", "info", "warn", "error"],
           "description": "API log level (PLATFORM_API_LOG_LEVEL)."
+        },
+        "legacy": {
+          "type": "boolean",
+          "description": "true when the image is the Scala API (26.09 and earlier). Its webapp keeps the lane's /api/v4 URL, and the router rewrites api.<YYMM>.<subdomain>/graphql to /api/v4/graphql and pins api.<subdomain>/api/v4 to this colour."
         }
       },
       "required": ["image"],
