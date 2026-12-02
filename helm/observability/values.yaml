@@ -42,6 +42,19 @@ prometheus:
                   values:
                     - ops
   server:
+    resources:
+        requests:
+          cpu: 1000m
+          memory: 4Gi
+        limits:
+          memory: 6Gi
+    configmapReload:
+      prometheus:
+        resources:
+          requests:
+            memory: 16Mi
+          limits:
+            memory: 64Mi   
     persistentVolume:
       enabled: true
       size: 30Gi
@@ -596,6 +609,17 @@ grafana:
 
 loki:
   loki:
+    singleBinary:
+      resources:
+        requests:
+          cpu: 500m
+          memory: 1Gi
+        limits:
+          memory: 2Gi
+    chunksCache:
+      allocatedMemory: 2048
+    resultsCache:
+      allocatedMemory: 512
     commonConfig:
       replication_factor: 1
     schemaConfig:
