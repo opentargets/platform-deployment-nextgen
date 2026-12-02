@@ -14,3 +14,6 @@ gcp:
 stagingEnabled: false
 frontend:
   enabled: true
+# Release hostnames: platform only. The ApplicationSet requires this key.
+releaseHosts:
+  enabled: false

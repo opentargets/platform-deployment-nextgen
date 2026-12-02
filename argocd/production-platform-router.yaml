@@ -15,6 +15,13 @@ spec:
         valueFiles:
           - /profiles/production/platform/router.yaml
           - $private/platform/router/user-agents.yaml
+        # Release hostnames read release and api.legacy from both colour profiles (strings,
+        # not valueFiles, which would overwrite each other). See docs/release-subdomains.md.
+        fileParameters:
+          - name: colourProfiles.blue
+            path: /profiles/production/platform/blue.yaml
+          - name: colourProfiles.green
+            path: /profiles/production/platform/green.yaml
     - repoURL: git@github.com:opentargets/cloud-ops.git
       targetRevision: main
       ref: private

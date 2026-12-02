@@ -17,3 +17,7 @@ gcp:
 stagingEnabled: false
 frontend:
   enabled: true
+# Release hostnames (<YYMM>.<subdomain>, api.<YYMM>.<subdomain>): see docs/release-subdomains.md.
+# Off until enabled in the order that doc gives. The ApplicationSet requires this key.
+releaseHosts:
+  enabled: false

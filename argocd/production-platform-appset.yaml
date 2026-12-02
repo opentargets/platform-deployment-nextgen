@@ -45,6 +45,8 @@ spec:
               value: '{{ .prodColour }}'
             - name: stagingEnabled
               value: '{{ .stagingEnabled }}'
+            - name: releaseHosts
+              value: '{{ .releaseHosts.enabled }}'
       destination:
         server: https://kubernetes.default.svc
         namespace: production-{{ .colour }}-platform

@@ -20,6 +20,9 @@ paused: false
 colour: ''
 prodColour: ''
 stagingEnabled: true
+# Set by the ApplicationSet from the router profile's releaseHosts.enabled: serve this
+# colour's release at <YYMM>.<subdomain> and api.<YYMM>.<subdomain> (docs/release-subdomains.md).
+releaseHosts: false
 
 release: '26.03'
 webapp:
@@ -27,6 +30,8 @@ webapp:
 api:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-api/platform-api:26.03.0
   logLevel: info
+  # true for the Scala API (26.09 and earlier). See docs/release-subdomains.md.
+  legacy: false
 aiapi:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/ot-ai-api/ot-ai-api:0.0.13
   secrets:

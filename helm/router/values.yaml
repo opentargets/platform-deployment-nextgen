@@ -34,6 +34,15 @@ preSharedCerts: []
 # staging proxies' readiness check and is passed by the ApplicationSet to the
 # platform chart's `paused` computation for the non-prod colour.
 stagingEnabled: true
+# Release hostnames: <YYMM>.<subdomain> and api.<YYMM>.<subdomain> for each running colour,
+# bound to that colour whichever is live (docs/release-subdomains.md). Needs colourProfiles.
+releaseHosts:
+  enabled: false
+# The colour profiles as strings (fileParameters / --set-file). Only `release` and
+# `api.legacy` are read. Not valueFiles: both define the same keys.
+colourProfiles:
+  blue: ""
+  green: ""
 security:
   rateLimiterWhitelist: []
   # API proxies only: each listed User-Agent shares one 40r/s bucket across all IPs.

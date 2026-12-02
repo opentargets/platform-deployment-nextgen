@@ -256,7 +256,13 @@ spec:
             - name: OPENAI_TOKEN_FILE
               value: /mnt/secrets/openai_token
             - name: CORS_ORIGIN_URLS
+              {{- /* The live release is also reached as <id>.<subdomain> and calls the same AI API.
+                   No space after the comma: ot-ai-api v0.0.13 doesn't trim. */}}
+              {{- if .Values.releaseHosts }}
+              value: "https://{{ $subdomain }},https://{{ include "releaseId" . }}.{{ $subdomain }}"
+              {{- else }}
               value: "https://{{ $subdomain }}"
+              {{- end }}
           resources:
             requests:
               memory: {{ $resources.requests.memory }}
