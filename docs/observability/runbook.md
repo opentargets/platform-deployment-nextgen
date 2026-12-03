@@ -132,7 +132,9 @@ its discovery found nothing.
 
 # AI starts here
 
-Use with the [reference README](README.md) and [handover checklist](README_handover.md).
+This section is the reviewed runbook; the original text above is preserved unchanged.
+
+Use with the [reference README](README.md#ai-starts-here) and [handover checklist](README_handover.md).
 Commands run from this repository's root in Bash or Zsh unless stated otherwise.
 Run blocks individually; deployment, restart, secret rotation and Terraform apply blocks
 change live systems. The access, inspection and query blocks do not deploy anything.
@@ -339,47 +341,82 @@ rules using the next sections. Seeing a dashboard is not proof that it has fresh
 
 ## Find the live application
 
-The **live application** is the blue or green deployment selected to serve the product's
-public traffic. “Live lane” meant this deployment; it is not a Grafana menu or Kubernetes
-resource name. Platform and PPP each have their own active colour.
+For blue/green deployments, first identify the **hostname and path** being investigated.
+`prodColour` selects the default backend for the main hostname, but release-specific
+hostnames and `/api/v4` can route to the other colour. There may be public traffic on both.
+Platform and PPP have separate selections. The other colour can also be paused when
+`stagingEnabled` is false; the Application's existence does not prove its pods are running.
 
-First complete [Connect to a cluster](#connect-to-a-cluster) to set `OBS_CONTEXT`.
-The ApplicationSet labels the selected application's ArgoCD resource `role=prod` and the
-other colour `role=staging`. This applies in both the dev and production clusters.
-List those Applications and their Kubernetes namespaces:
-
-```bash
-kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=prod -o wide
-kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=staging -o wide
-kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=prod -o json | \
-  jq -r '.items[] | [.metadata.name, .spec.destination.namespace] | @tsv'
-kubectl --context "$OBS_CONTEXT" get pods -A -l app=api -o wide
-```
-
-The two-column output contains the ArgoCD application name followed by its Kubernetes
-namespace. For example, `production-platform-blue` would map to
-`production-blue-platform`; this is an example, not a claim that blue is currently live.
-Choose the namespace for the product you are investigating from that output:
-
-```bash
-export OBS_APP_NS=REPLACE_WITH_NAMESPACE
-kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" get pods,svc
-```
-
-For example, namespaces follow `production-green-platform` or
-`devcluster-blue-platform`; do not assume either colour is always live. These variables
-are also used by the application diagnostics below.
-
-If `role=prod` returns no rows, list all Applications and their role labels:
+Complete [Connect to a cluster](#connect-to-a-cluster) to set `OBS_ENV` and `OBS_CONTEXT`.
+These commands show ArgoCD's desired role labels, namespaces and running API pods:
 
 ```bash
 kubectl --context "$OBS_CONTEXT" -n argocd get applications -L role
+kubectl --context "$OBS_CONTEXT" -n argocd get applications -o json | \
+  jq -r '.items[] | select(.metadata.labels.role == "prod" or .metadata.labels.role == "staging") |
+       [.metadata.name, .metadata.labels.role, .spec.destination.namespace] | @tsv'
+kubectl --context "$OBS_CONTEXT" get pods -A -l app=api -o wide
 ```
 
-Confirm the selected cluster and the product's ApplicationSet with the owner. The desired
-colour is `prodColour` in `profiles/<environment>/<product>/router.yaml`; ArgoCD must sync
-the router before that desired selection proves where traffic actually goes. A `role=prod`
-label alone is not proof that a pending traffic switch has completed.
+`role=prod` means selected by the ApplicationSet's current `prodColour`; `role=staging`
+means the other colour. These are changing roles, not additional application deployments.
+During a switch the ApplicationSet can update its labels before the router is synced.
+
+Inspect the deployed router for the product. Set `OBS_PRODUCT` to `platform` or `ppp`:
+
+```bash
+export OBS_PRODUCT=platform
+export OBS_ROUTER_APP="${OBS_ENV}-${OBS_PRODUCT}-router"
+export OBS_ROUTER_NS=$(kubectl --context "$OBS_CONTEXT" -n argocd \
+  get application "$OBS_ROUTER_APP" -o jsonpath='{.spec.destination.namespace}')
+kubectl --context "$OBS_CONTEXT" -n argocd get application "$OBS_ROUTER_APP" -o json | \
+  jq '{sync: .status.sync, health: .status.health, operation: .status.operationState.phase}'
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" get ingress
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" get configmap api-prod-proxy-config \
+  -o go-template='{{index .data "nginx.conf"}}'
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" get deploy
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" get pods \
+  -l app.kubernetes.io/component=router-proxy
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" rollout status \
+  deployment/api-prod-proxy --timeout=120s
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" get pods -l app=api-prod-proxy -o wide
+```
+
+To inspect the config mounted in a proxy, choose a Ready pod from the last output:
+
+```bash
+export OBS_ROUTER_POD=REPLACE_WITH_READY_PROXY_POD
+kubectl --context "$OBS_CONTEXT" -n "$OBS_ROUTER_NS" exec "$OBS_ROUTER_POD" -c nginx -- nginx -T
+```
+
+In `nginx.conf`, match `server_name` for a release hostname (or the default server for the
+main hostname), then the request's `location`, and read `set $upstream`. Its Kubernetes
+Service address contains the backend colour/namespace. Check all relevant proxy replicas
+if a rollout is in progress; old and new replicas can coexist during the switch.
+A fresh ConfigMap alone does not prove the pods have rolled out.
+For webapp, AI API or `staging.*` routes, inspect the corresponding
+`webapp-prod`, `aiapi-prod`, `api-staging`, `webapp-staging` or `aiapi-staging`
+proxy ConfigMap/Deployment/pods using the same naming pattern.
+
+For example, the local production Platform router render at this review points the default
+API route to `production-blue-platform`, but `/api/v4` and `api.2609.platform.opentargets.org`
+to `production-green-platform`. This is repository evidence, not a live routing check.
+The older colour can serve real users even while its Application is labelled `staging`.
+Check the live Ingress host/address and the owner's DNS/routing information if requests
+appear to reach a different router.
+
+Set the namespace found for the route you are investigating:
+
+```bash
+export OBS_APP_NS=REPLACE_WITH_BACKEND_NAMESPACE
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" get deploy,statefulset,pods,svc
+```
+
+For example, ArgoCD application `production-platform-blue` uses namespace
+`production-blue-platform`. Neither colour is permanently active. If the intended colour
+is paused, check `stagingEnabled`/`paused` and the applied revisions with the owner before
+expecting metrics. The commands here inspect routing; the observability deployment/rollback
+commands later in this runbook do **not** perform an application traffic switch.
 
 ## Metrics checks and queries
 
@@ -424,7 +461,7 @@ Paste these into Prometheus's query page or Grafana Explore with the Prometheus 
 | --- | --- |
 | Which discovered targets are failing? | `up == 0` |
 | Are targets absent or labels different? | `count by (job, namespace, node_environment) (up)` |
-| API requests per second, before adding lane filters | `sum by (namespace) (rate(platform_api_graphql_requests_total[5m]))` |
+| API requests per second, showing each deployment namespace | `sum by (namespace) (rate(platform_api_graphql_requests_total[5m]))` |
 | API request increase over an hour | `sum by (namespace) (increase(platform_api_graphql_requests_total[1h]))` |
 | Database queries per second | `sum by (namespace, database) (rate(platform_api_db_query_total[5m]))` |
 | Cache misses per second | `sum by (namespace) (rate(platform_api_cache_missed_total[5m]))` |
@@ -434,8 +471,17 @@ Paste these into Prometheus's query page or Grafana Explore with the Prometheus 
 
 After discovery, narrow expressions with `{namespace="the-live-namespace"}`. These are
 examples over configured/expected metrics, not guaranteed live series. Dashboard panels
-also use `node_environment="production"`; remove that filter temporarily when finding
-why a panel is empty. No traffic can make ratios undefined. CPU rate `1` means one CPU core.
+also use `node_environment="production"`, which selects a node pool shared by both API
+colours, not the deployment currently selected for public traffic. ArgoCD's `role` label
+is on its Application object; the scrape configuration does not automatically copy it to
+application metrics. Use the discovered namespace for a colour-specific query and check
+the selection again after a traffic switch. Queries spanning a switch should show both
+namespaces separately: selecting today's active colour does not identify yesterday's
+active colour. Namespace filtering also includes any release-specific and validation
+traffic reaching that deployment; request-source separation needs suitable application or
+router telemetry. Older/legacy API images may not export the same `platform_api_*` metric
+names as newer ones. Inspect each running colour's `/metrics` before interpreting a missing
+series as no traffic. No traffic can make ratios undefined. CPU rate `1` means one CPU core.
 
 To test an application exporter directly, first set `OBS_APP_NS` above and use the Service
 name from `kubectl get svc`. The built-in names use the namespace as their prefix:
@@ -786,7 +832,7 @@ For rotation:
    ```
 
    Secret Manager's `latest` lookup and IAM changes can take time to propagate; see
-   [resource consistency](https://docs.cloud.google.com/secret-manager/docs/access-secret-version#resource-consistency).
+   [resource consistency](https://docs.cloud.google.com/secret-manager/docs/access-secret-version#resource_consistency).
    If the new credential is not picked up, verify version/access propagation before retrying.
 
 4. Reopen its Grafana forward; verify the file, both rules, and an OT Slack test message.
@@ -803,12 +849,19 @@ Slack app owner must issue a working replacement. Confirm the recovery path with
 
 ## GeoIP database refresh
 
-The earlier README names the
-[IP database transformer repository](https://github.com/opentargets/platform-deployment-ipdb-transformer)
-as the generator. Its actual workflow and inputs are not in this checkout. During handover,
-open that repository's **Actions** tab with the owner, identify the manual workflow, record
-its inputs and required secrets, and run **Run workflow** if an update is due. Confirm the
-successful run uploaded this exact object; do not invent a workflow name or generation command.
+The [transformer repository](https://github.com/opentargets/platform-deployment-ipdb-transformer)
+and its [transform workflow](https://github.com/opentargets/platform-deployment-ipdb-transformer/blob/main/.github/workflows/transform.yaml)
+were checked during this review. The workflow has manual `workflow_dispatch`, no inputs,
+and no schedule. It converts IPInfo data using the repository secret `IP_INFO_TOKEN`,
+authenticates as `github-actions@open-targets-eu-dev.iam.gserviceaccount.com` through
+Workload Identity, and uploads `geoip.mmdb` to `open-targets-ops/observability`.
+
+To refresh, open that repository → **Actions → transform → Run workflow**, select `main`,
+and start it when an update is due. This rebuilds and overwrites the shared object used by
+both clusters. Wait for its build/test, transform and upload steps to succeed. Record the
+run URL and verify the object's update time/generation below. If the button is unavailable,
+ask the owner for workflow-dispatch access; also confirm ownership of the IPInfo secret and
+GitHub-to-GCP identity. A source definition does not prove the latest run succeeded.
 
 ```bash
 gcloud storage objects describe gs://open-targets-ops/observability/geoip.mmdb
@@ -919,7 +972,7 @@ and demonstrate it. Never delete a PVC as a shortcut to resizing or recovery.
 | CrashLoopBackOff / OOMKilled | Current and `--previous` container logs; pod status | Identify bad config, missing secrets, memory pressure or storage failure before a restart. |
 | Grafana stuck mounting a volume | Pod events, SecretProviderClass, secret metadata/IAM | Verify GKE add-on, `grafana-sa` principal and both projects' permissions. |
 | Grafana has no OT Dash/datasources | Labelled ConfigMap/Secret and sidecar logs | Confirm expected files, namespace, labels and datasource UIDs. |
-| Dashboard is empty | Time range, datasource, target health, label discovery | Check live namespace/node filters and actual traffic. Avoid assuming staging/PPP exclusion. |
+| Dashboard is empty | Time range, datasource, target health, label discovery | Check selected colour, namespace/node filters and actual traffic. Name filters do not select the active colour; verify PPP coverage separately. |
 | API/DB metrics missing | Targets, annotations, endpoints, direct exporter test | Verify metrics port/path, exporter/plugin and Prometheus NetworkPolicy. |
 | App logs absent in Loki | Compare `kubectl logs` with Alloy on that node | Check discovery/RBAC, dropped streams, pipeline errors, gateway, tenant and Loki writes. |
 | Syslog missing but pod logs work | Alloy volume mounts and readable host file | Current rendered config lacks `/var/log` host mount; resolve the collection design. |

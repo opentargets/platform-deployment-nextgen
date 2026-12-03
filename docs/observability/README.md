@@ -318,6 +318,9 @@ This document covers the observability stack only. It does not cover Terraform p
 
 # AI starts here
 
+The original text above is preserved
+unchanged.
+
 **Taking over today?** Start with the [handover checklist](README_handover.md). It contains
 prioritised questions, a walkthrough and a place to record answers without secrets.
 
@@ -360,11 +363,31 @@ prioritised questions, a walkthrough and a place to record answers without secre
 | Loki / Alloy Google service account | `devcluster-node@open-targets-eu-dev.iam.gserviceaccount.com` | `production-node@open-targets-prod.iam.gserviceaccount.com` |
 | Pod log `cluster` label | `devcluster` | `production` |
 
-Both clusters contain a live lane and potentially a staging lane. Blue and green are
-release colours, not permanent live/staging identities. The router's `prodColour` selects
-the live colour and `stagingEnabled` controls the idle lane. Discover the live namespace
-before filtering. A metric's `node_environment="production"` denotes a **node pool**, even
-in the dev cluster. There is no local/minikube observability profile or Application.
+Each product uses **blue and green deployments**. A release can follow this sequence:
+
+1. Green serves public traffic while the new version is deployed and checked on blue.
+2. Traffic is switched to blue. The deployments keep their blue/green names.
+3. A later release can deploy to green and switch traffic back to green.
+
+The router's `prodColour` selects the default colour for the main public hostname. In the
+configuration, `role=prod` identifies the selected ArgoCD Application and `role=staging`
+identifies the other colour; `stagingEnabled` controls whether the other colour runs.
+These are configuration names for changing roles, not additional application deployments
+named “prod” and “staging”. Router proxies and hostnames still use those suffixes.
+`stagingEnabled: false` pauses the other colour's workloads when applied; the Application
+and router resources can remain present. Before deploying/checking that colour, verify it
+is enabled and running. It need not be idle: release-specific hostnames can serve it,
+and the main API hostname's `/api/v4` path can stay on the legacy API colour while the
+default route serves the newer colour. Inspect the hostname **and path** in the
+[deployed router](runbook.md#find-the-live-application).
+
+Keep the **cluster**, **deployment colour**, and **traffic selection** separate:
+`production-blue-platform` and `production-green-platform` are both in the production
+cluster, whichever colour is selected. The metric label `node_environment="production"`
+identifies a **node pool**; both API colours are configured to use that pool. Discover the
+selected namespace before querying that deployment's metrics. Its metrics can include
+main-hostname, release-specific and validation traffic together. There is no local/minikube
+observability profile or Application.
 
 ## Architecture and components
 
@@ -468,10 +491,14 @@ admit Prometheus from namespace `observability` to these ports.
 Coverage is uneven:
 
 - API/ClickHouse/OpenSearch **Service** annotations enable Platform and disable PPP.
-  The dedicated OpenSearch **pod** job has no PPP/staging exclusion and can collect both.
-- Several jobs drop names containing `staging`; blue/green names need not contain that
-  word. Those rules do not reliably identify the idle colour. Node/cAdvisor jobs are
-  also not globally filtered to the live lane.
+  The dedicated OpenSearch **pod** job has no product or active-colour filter and can
+  collect both products and both running colours.
+- Several jobs drop names containing `staging`. Blue/green deployment names remain the
+  same after a traffic switch, so this does not select the active colour. Node/cAdvisor
+  jobs are also not globally filtered to that colour. Monitoring both deployments can
+  be useful during a release; dashboards intended to show public traffic need a separate,
+  explicit route/deployment selection and, where available, request-source labels.
+  A namespace filter alone cannot isolate main-hostname traffic.
 - The fast endpoint job extracts `node_environment` from GKE node names. It is not
   present on every job; database pool names differ. Inspect actual labels first.
 - `honor_labels: true` on endpoint, pod and OpenSearch jobs lets target labels take precedence.
@@ -510,9 +537,12 @@ requirements. Country fields can be filtered after the LogQL stream selector.
 `geoip-init` downloads `gs://open-targets-ops/observability/geoip.mmdb` into an `emptyDir`
 at startup. Existing pods need restarting to pick up updates. Its `{1..5}` loop runs
 under `sh` and does not reliably fail on download failure; the final success message is
-not proof. Verify the file. Previous documentation names the
+not proof. Verify the file. The external
 [IP database transformer](https://github.com/opentargets/platform-deployment-ipdb-transformer)
-as a manually run generator; workflow access, inputs and cadence need owner confirmation.
+has a verified manual `transform` workflow with no inputs and no schedule. It reads
+IPInfo data using `IP_INFO_TOKEN` and uploads the converted MMDB to this GCS object.
+See the [workflow and rollout steps](runbook.md#geoip-database-refresh); dispatch permission,
+credential ownership and the desired cadence still need owner confirmation.
 
 Alloy writes and Grafana queries use `observability-loki-gateway`, with tenant header
 `X-Scope-OrgID: default`. This selects a tenant; it is not a password.
@@ -554,7 +584,7 @@ Grafana sidecars watch these objects. Datasource UIDs are **prometheusdatasource
 and the Loki gateway in the same cluster.
 
 The dashboard defaults to the last hour and refreshes every 5 seconds. There is no
-cluster/lane selector. Panels cover node status/CPU/memory/network, API CPU, GraphQL/DB
+cluster/colour selector. Panels cover node status/CPU/memory/network, API CPU, GraphQL/DB
 rates, cache-hit estimates, top queries, log levels and countries. Each query applies
 its own filters. The cache estimate divides misses by GraphQL requests; it is not
 necessarily an application-wide cache success ratio. Geo panels' `!= "ppp"` filters

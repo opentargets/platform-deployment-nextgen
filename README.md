@@ -31,9 +31,9 @@ Start with the [observability handover checklist](docs/observability/README_hand
 if you are taking over ownership. It lists the questions to resolve with the outgoing
 owner and a practical walkthrough to do together.
 
-- [Observability README](docs/observability/README.md): beginner's overview, architecture,
+- [Observability README](docs/observability/README.md#ai-starts-here): beginner's overview, architecture,
   metrics and logs, dashboards, alerts, storage, configuration, and known limitations.
-- [Operational runbook](docs/observability/runbook.md): copyable commands for access,
+- [Operational runbook](docs/observability/runbook.md#ai-starts-here): copyable commands for access,
   health checks, queries, deployment, rollback, troubleshooting, Slack token rotation,
   GeoIP updates, and infrastructure changes.
 
