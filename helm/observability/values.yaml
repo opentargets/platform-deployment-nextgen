@@ -729,12 +729,6 @@ loki:
   deploymentMode: SingleBinary
 
   singleBinary:
-    resources:
-      requests:
-        cpu: 500m
-        memory: 1Gi
-      limits:
-        memory: 2Gi
     replicas: 1
     persistence:
       storageClass: hyperdisk-balanced
