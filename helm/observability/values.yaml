@@ -563,9 +563,7 @@ grafana:
                     model:
                       editorMode: code
                       expr: |-
-                          sum by (cluster, namespace, pod) (
-                            rate(container_cpu_usage_seconds_total{container!="", container!="POD", pod =~".*platform-api-.*"}[5m])
-                          )
+                        (1 - avg by(node) (rate(node_cpu_seconds_total{mode="idle", nodename!~".*staging.*"}[5m])))
                       instant: true
                       intervalMs: 1000
                       legendFormat: __auto
@@ -578,7 +576,7 @@ grafana:
                       conditions:
                           - evaluator:
                               params:
-                                  - 0.005
+                                  - 0.8
                               type: gt
                             operator:
                               type: and
@@ -599,7 +597,7 @@ grafana:
                       type: threshold
                 noDataState: NoData
                 execErrState: Error
-                for: 10m
+                for: 5m
                 labels:
                   source: node
                 isPaused: false
