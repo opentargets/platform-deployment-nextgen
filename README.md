@@ -22,12 +22,12 @@ Deployments are managed by ArgoCD.
 The observability stack (Prometheus, Grafana, Loki, Alloy) is documented in
 [docs/observability/](docs/observability/):
 [reference](docs/observability/README.md),
-[known gaps](docs/observability/gaps.md),
+[known gaps](docs/observability/README_handover.md#priority-questions-and-known-gaps),
 [runbook](docs/observability/runbook.md).
 
 # AI starts here
 
-Start with the [observability handover checklist](docs/observability/handover/README.md)
+Start with the [observability handover checklist](docs/observability/README_handover.md)
 if you are taking over ownership. It lists the questions to resolve with the outgoing
 owner and a practical walkthrough to do together.
 

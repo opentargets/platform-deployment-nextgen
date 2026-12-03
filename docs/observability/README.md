@@ -318,7 +318,7 @@ This document covers the observability stack only. It does not cover Terraform p
 
 # AI starts here
 
-**Taking over today?** Start with the [handover checklist](handover/README.md). It contains
+**Taking over today?** Start with the [handover checklist](README_handover.md). It contains
 prioritised questions, a walkthrough and a place to record answers without secrets.
 
 ## Start here
@@ -583,4 +583,4 @@ by the custom templates; setting it false is not a documented disable switch.
 
 The [alert runbook](runbook.md#alert-verification-and-response) covers checking, testing,
 responding and silencing. Missing independent monitoring/outage coverage, threshold
-rationale, recovery and ownership are prioritised in the [handover questions](handover/README.md#priority-questions-and-known-gaps).
+rationale, recovery and ownership are prioritised in the [handover questions](README_handover.md#priority-questions-and-known-gaps).

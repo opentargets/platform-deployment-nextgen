@@ -339,6 +339,15 @@ rules using the next sections. Seeing a dashboard is not proof that it has fresh
 
 ## Find the live application
 
+The **live application** is the blue or green deployment selected to serve the product's
+public traffic. “Live lane” meant this deployment; it is not a Grafana menu or Kubernetes
+resource name. Platform and PPP each have their own active colour.
+
+First complete [Connect to a cluster](#connect-to-a-cluster) to set `OBS_CONTEXT`.
+The ApplicationSet labels the selected application's ArgoCD resource `role=prod` and the
+other colour `role=staging`. This applies in both the dev and production clusters.
+List those Applications and their Kubernetes namespaces:
+
 ```bash
 kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=prod -o wide
 kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=staging -o wide
@@ -347,6 +356,9 @@ kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=prod -o json
 kubectl --context "$OBS_CONTEXT" get pods -A -l app=api -o wide
 ```
 
+The two-column output contains the ArgoCD application name followed by its Kubernetes
+namespace. For example, `production-platform-blue` would map to
+`production-blue-platform`; this is an example, not a claim that blue is currently live.
 Choose the namespace for the product you are investigating from that output:
 
 ```bash
@@ -357,6 +369,17 @@ kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" get pods,svc
 For example, namespaces follow `production-green-platform` or
 `devcluster-blue-platform`; do not assume either colour is always live. These variables
 are also used by the application diagnostics below.
+
+If `role=prod` returns no rows, list all Applications and their role labels:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n argocd get applications -L role
+```
+
+Confirm the selected cluster and the product's ApplicationSet with the owner. The desired
+colour is `prodColour` in `profiles/<environment>/<product>/router.yaml`; ArgoCD must sync
+the router before that desired selection proves where traffic actually goes. A `role=prod`
+label alone is not proof that a pending traffic switch has completed.
 
 ## Metrics checks and queries
 
@@ -510,7 +533,7 @@ kubectl --context "$OBS_CONTEXT" -n observability exec "$OBS_ALLOY_POD" -c alloy
 
 No `syslog-readable` output is expected from the repository's current missing host-log
 mount. Even if the path exists, confirm it is the host's file and appropriate for the
-GKE node OS. See the [known gaps](handover/README.md#priority-questions-and-known-gaps).
+GKE node OS. See the [known gaps](README_handover.md#priority-questions-and-known-gaps).
 
 ## Alert verification and response
 
