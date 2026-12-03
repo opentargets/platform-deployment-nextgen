@@ -132,7 +132,7 @@ its discovery found nothing.
 
 # AI starts here
 
-Use with the [reference README](README.md) and [handover checklist](handover/README.md).
+Use with the [reference README](README.md) and [handover checklist](README_handover.md).
 Commands run from this repository's root in Bash or Zsh unless stated otherwise.
 Run blocks individually; deployment, restart, secret rotation and Terraform apply blocks
 change live systems. The access, inspection and query blocks do not deploy anything.
