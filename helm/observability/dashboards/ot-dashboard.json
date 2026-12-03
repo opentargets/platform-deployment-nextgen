@@ -18,7 +18,7 @@
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
-  "id": 1,
+  "id": 2,
   "links": [],
   "panels": [
     {
@@ -91,7 +91,7 @@
         {
           "editorMode": "code",
           "exemplar": false,
-          "expr": "label_replace((min(up{nodename!='', nodename!~\".*staging.*\"}) by (nodename) * max(up{nodename!='', nodename!~\".*staging.*\"}) by (nodename)),\n  \"short_node\",\n  \"$1\",\n  \"nodename\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace((min(up{nodename!='', nodename!~\".*staging.*\"}) by (nodename) * max(up{nodename!='', nodename!~\".*staging.*\"}) by (nodename)),\n  \"short_node\",\n  \"$1-$2\",\n  \"nodename\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "instant": true,
           "legendFormat": "{{ short_node }}",
           "range": false,
@@ -156,7 +156,7 @@
         {
           "editorMode": "code",
           "exemplar": false,
-          "expr": "label_replace(\n  (1 - avg by(node) (rate(node_cpu_seconds_total{mode=\"idle\", nodename!~\".*staging.*\"}[5m]))),\n  \"short_node\",\n  \"$1\",\n  \"node\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace(\n  (1 - avg by(node) (rate(node_cpu_seconds_total{mode=\"idle\", nodename!~\".*staging.*\"}[5m]))),\n  \"short_node\",\n  \"$1-$2\",\n  \"node\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "format": "time_series",
           "instant": true,
           "interval": "",
@@ -222,7 +222,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "label_replace(\n  (\n    (node_memory_MemTotal_bytes{nodename!~\".*staging.*\"} - node_memory_MemAvailable_bytes{nodename!~\".*staging.*\"})/node_memory_MemTotal_bytes{nodename!~\".*staging.*\"}\n    and on(nodename) (up @ end() == 1)\n  ),\n  \"short_node\",\n  \"$1\",\n  \"nodename\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace(\n  (\n    (node_memory_MemTotal_bytes{nodename!~\".*staging.*\"} - node_memory_MemAvailable_bytes{nodename!~\".*staging.*\"})/node_memory_MemTotal_bytes{nodename!~\".*staging.*\"}\n    and on(nodename) (up @ end() == 1)\n  ),\n  \"short_node\",\n  \"$1-$2\",\n  \"nodename\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "legendFormat": "{{short_node}}",
           "range": true,
           "refId": "A"
@@ -1314,7 +1314,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "label_replace(\n  (1 - avg by(nodename) (irate(node_cpu_seconds_total{mode=\"idle\", nodename!=\"\"}[5m]))) * 100,\n  \"short_nodename\",\n  \"$1\",\n  \"nodename\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace(\n  (1 - avg by(nodename) (irate(node_cpu_seconds_total{mode=\"idle\", nodename!=\"\"}[5m]))) * 100,\n  \"short_nodename\",\n  \"$1-$2\",\n  \"nodename\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "hide": false,
           "instant": false,
           "interval": "",
@@ -1414,7 +1414,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "label_replace(\n  (node_memory_MemTotal_bytes{nodename!=\"\"} - node_memory_MemAvailable_bytes{nodename!=\"\"})/node_memory_MemTotal_bytes{nodename!=\"\"},\n  \"short_nodename\",\n  \"$1\",\n  \"nodename\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace(\n  (node_memory_MemTotal_bytes{nodename!=\"\"} - node_memory_MemAvailable_bytes{nodename!=\"\"})/node_memory_MemTotal_bytes{nodename!=\"\"},\n  \"short_nodename\",\n  \"$1-$2\",\n  \"nodename\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "legendFormat": "{{ short_nodename }}",
           "range": true,
           "refId": "A"
@@ -1522,7 +1522,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "label_replace(\n  sum by(nodename) (rate(node_network_receive_bytes_total{job=\"kubernetes-service-endpoints\"}[5m])),\n  \"short_nodename\",\n  \"$1\",\n  \"nodename\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace(\n  sum by(nodename) (rate(node_network_receive_bytes_total{job=\"kubernetes-service-endpoints\"}[5m])),\n  \"short_nodename\",\n  \"$1-$2\",\n  \"nodename\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "hide": false,
           "legendFormat": "{{short_nodename}} ↓",
           "range": true,
@@ -1534,7 +1534,7 @@
             "uid": "prometheusdatasource"
           },
           "editorMode": "code",
-          "expr": "label_replace(\n  -sum by(nodename) (rate(node_network_transmit_bytes_total{job=\"kubernetes-service-endpoints\"}[5m])),\n  \"short_nodename\",\n  \"$1\",\n  \"nodename\",\n  \".*-([^-]+)$\"\n)",
+          "expr": "label_replace(\n  -sum by(nodename) (rate(node_network_transmit_bytes_total{job=\"kubernetes-service-endpoints\"}[5m])),\n  \"short_nodename\",\n  \"$1-$2\",\n  \"nodename\",\n  \"^.*-([^-]+)-[^-]+-([^-]+)$\"\n)",
           "hide": false,
           "instant": false,
           "legendFormat": "{{short_nodename}} ↑",
