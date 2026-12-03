@@ -129,3 +129,817 @@ curl -s 'http://localhost:9090/api/v1/targets' | jq '.data.activeTargets[] | {jo
 
 A non-empty `lastError` points at the scrape job's problem. A job with zero targets means
 its discovery found nothing.
+
+# AI starts here
+
+Use with the [reference README](README.md) and [handover checklist](handover/README.md).
+Commands run from this repository's root in Bash or Zsh unless stated otherwise.
+Run blocks individually; deployment, restart, secret rotation and Terraform apply blocks
+change live systems. The access, inspection and query blocks do not deploy anything.
+
+Examples use `OBS_*` variables to identify the environment. Repeat the environment
+selection block in **each terminal**. Port-forwards occupy their terminal until Ctrl-C;
+run curls and other commands in another terminal. Stop old forwards before switching clusters.
+No live operations below were executed for this documentation update.
+
+## Prerequisites
+
+You need `git`, `make`, `kubectl`, `helm`, `argocd`, `gcloud`, `jq` and `curl`.
+Terraform is needed only for infrastructure/IAM changes. On a Mac with Homebrew,
+`brew install kubectl helm argocd jq` supplies the Kubernetes/Helm/ArgoCD/query tools.
+Install Google Cloud CLI using the [official installation steps](https://docs.cloud.google.com/sdk/docs/install-sdk).
+Use the team's Terraform installation and version policy before applying shared infrastructure.
+
+```bash
+git --version
+make --version
+kubectl version --client
+helm version --short
+argocd version --client
+gcloud version
+jq --version
+```
+
+Authenticate using your work account. `gcloud auth login` supplies CLI credentials;
+Terraform using local application-default credentials additionally needs the second login.
+Install the GKE auth plugin if it is missing (package-manager installs may require their
+corresponding plugin package instead of `gcloud components`).
+
+```bash
+gcloud auth login
+gcloud components install gke-gcloud-auth-plugin
+gke-gcloud-auth-plugin --version
+# Only needed for local Terraform authentication:
+gcloud auth application-default login
+```
+
+Ask the outgoing owner for the groups/roles providing GKE access in both projects,
+Kubernetes RBAC, ArgoCD login/sync access, Git merge rights, the shared GCS bucket,
+Secret Manager administration, and Slack app administration. Use your own access in the
+walkthrough; a successful demonstration on their laptop does not verify your access.
+
+## Connect to a cluster
+
+Select **one** environment. The case statement derives the project/zone and prevents
+using arbitrary input. This changes your local kubectl context, not a deployment.
+
+```bash
+export OBS_ENV=devcluster
+# For production, use instead: export OBS_ENV=production
+case "$OBS_ENV" in
+  devcluster) export OBS_PROJECT=open-targets-eu-dev OBS_ZONE=europe-west1-c ;;
+  production) export OBS_PROJECT=open-targets-prod OBS_ZONE=europe-west1-d ;;
+  *) echo "Choose devcluster or production"; return 1 2>/dev/null || exit 1 ;;
+esac
+export OBS_CONTEXT="gke_${OBS_PROJECT}_${OBS_ZONE}_${OBS_ENV}"
+
+gcloud auth list --filter=status:ACTIVE --format='value(account)'
+gcloud container clusters get-credentials "$OBS_ENV" \
+  --zone "$OBS_ZONE" --project "$OBS_PROJECT"
+kubectl config use-context "$OBS_CONTEXT"
+kubectl config current-context
+kubectl --context "$OBS_CONTEXT" get nodes -L pool
+kubectl --context "$OBS_CONTEXT" auth can-i get pods -n observability
+kubectl --context "$OBS_CONTEXT" auth can-i get pods --subresource=log -n observability
+kubectl --context "$OBS_CONTEXT" auth can-i create pods --subresource=portforward -n observability
+```
+
+Expected: the context matches exactly, nodes are `Ready`, and required RBAC checks say
+`yes`. A permission denial needs access from the owner/platform administrator. A connection
+timeout needs network/VPN/control-plane access investigation, not a chart redeployment.
+The repo does not establish which VPN or group your organisation requires.
+
+The Makefile uses the **current** kubectl context. Its deployment guard only matches a
+substring (`dev` or `production`); it does not validate your independently selected ArgoCD
+server. Always connect both clients to the same cluster as below.
+
+## Open the UIs
+
+### Grafana
+
+In a dedicated terminal after environment selection:
+
+```bash
+test "$(kubectl config current-context)" = "$OBS_CONTEXT" && make port-forward-grafana
+```
+
+Open <http://localhost:3000>, log in as `admin` with the printed password, then open
+**Dashboards → OT Dash**, or
+<http://localhost:3000/d/dde21982-294c-47be-b5ee-032de07f75a6>.
+Use **Explore**, choose Prometheus or Loki, set a time range and run the examples below.
+
+To retrieve the generated credential separately (prints a secret; keep it out of tickets):
+
+```bash
+test "$(kubectl config current-context)" = "$OBS_CONTEXT" && make get-password-grafana
+```
+
+If the pod shortcut picks a terminating pod, use the Service instead:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability port-forward svc/observability-grafana 3000:80
+```
+
+The generated Kubernetes Secret can differ from a manually changed Grafana password.
+If it fails, get the current login/reset procedure from the owner before changing credentials.
+
+### Prometheus
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability \
+  port-forward svc/observability-prometheus-server 9090:80
+```
+
+Open <http://localhost:9090>; inspect **Status → Target health** (or **Targets**, depending
+on UI version) and use the query page. `make port-forward-prometheus` is the equivalent
+pod-based shortcut on the current context. No Prometheus login is configured here.
+
+### ArgoCD and CLI login
+
+In one terminal:
+
+```bash
+test "$(kubectl config current-context)" = "$OBS_CONTEXT" && make port-forward-argocd
+```
+
+This prints the initial admin password and forwards **8090**, not 8080. Open
+<https://localhost:8090>. The localhost tunnel uses ArgoCD's self-signed certificate.
+If the initial-admin Secret has been removed or its password changed, use the team's
+current ArgoCD account; the initial password is not a guaranteed recovery mechanism.
+
+In the terminal where you will run ArgoCD commands:
+
+```bash
+export ARGOCD_SERVER=localhost:8090
+export ARGOCD_OPTS=--insecure
+argocd login "$ARGOCD_SERVER" --username admin --insecure
+argocd app get observability --refresh
+kubectl --context "$OBS_CONTEXT" -n argocd get application observability -o json | \
+  jq '{source: .spec.source, destination: .spec.destination,
+       syncPolicy: .spec.syncPolicy, sync: .status.sync, health: .status.health}'
+```
+
+Check the values-file path matches `$OBS_ENV`, the destination is the local cluster,
+and the sync policy is manual. `OutOfSync` means live resources differ from desired Git
+state; `Degraded` indicates a health problem. They describe different conditions.
+
+### Loki API and Alloy diagnostics
+
+The Loki API has no standalone search UI here; use Grafana Explore. For curl queries:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability \
+  port-forward svc/observability-loki-gateway 3100:80
+```
+
+For Loki readiness directly, use another terminal/port:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability \
+  port-forward svc/observability-loki 3101:3100
+# In another terminal:
+curl --fail-with-body --silent --show-error http://localhost:3101/ready
+```
+
+Expected: HTTP 200 / `ready`. A gateway HTTP 200 at `/` is not proof of ingestion.
+
+To inspect one Alloy instance, pick a pod on the affected workload's node:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability get pods \
+  -l app.kubernetes.io/name=alloy -o wide
+export OBS_ALLOY_POD=REPLACE_WITH_POD_NAME
+kubectl --context "$OBS_CONTEXT" -n observability \
+  port-forward "pod/$OBS_ALLOY_POD" 12345:12345
+```
+
+Open <http://localhost:12345> to inspect component health and discovery targets.
+This represents one DaemonSet pod, not all nodes. Its `/metrics` endpoint is also useful
+for write/drop counters; inspect available metric names before building queries.
+
+## Daily health check
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n argocd get application observability
+kubectl --context "$OBS_CONTEXT" -n observability get deploy,statefulset,daemonset
+kubectl --context "$OBS_CONTEXT" -n observability get pods -o wide
+kubectl --context "$OBS_CONTEXT" -n observability get pvc
+kubectl --context "$OBS_CONTEXT" -n observability get events --sort-by=.metadata.creationTimestamp
+kubectl --context "$OBS_CONTEXT" get nodes -L pool
+```
+
+Expected: Deployments/StatefulSets have their desired ready replicas; DaemonSet
+`DESIRED`, `CURRENT` and `READY` counts agree; pods are Ready without repeated restarts;
+PVCs are `Bound`. Compare Alloy/node-exporter coverage to eligible non-staging nodes,
+and Loki canary coverage to ops nodes. `kubectl get deploy` alone misses StatefulSets
+and DaemonSets. `Running` alone is insufficient: inspect the pod's `READY` column.
+
+Then check Prometheus target errors, recent application logs, and both Grafana alert
+rules using the next sections. Seeing a dashboard is not proof that it has fresh data.
+
+## Find the live application
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=prod -o wide
+kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=staging -o wide
+kubectl --context "$OBS_CONTEXT" -n argocd get applications -l role=prod -o json | \
+  jq -r '.items[] | [.metadata.name, .spec.destination.namespace] | @tsv'
+kubectl --context "$OBS_CONTEXT" get pods -A -l app=api -o wide
+```
+
+Choose the namespace for the product you are investigating from that output:
+
+```bash
+export OBS_APP_NS=REPLACE_WITH_NAMESPACE
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" get pods,svc
+```
+
+For example, namespaces follow `production-green-platform` or
+`devcluster-blue-platform`; do not assume either colour is always live. These variables
+are also used by the application diagnostics below.
+
+## Metrics checks and queries
+
+With the Prometheus port-forward running:
+
+```bash
+curl --fail-with-body --silent --show-error http://localhost:9090/-/ready
+curl --fail-with-body --silent --show-error http://localhost:9090/api/v1/targets | \
+  jq '.data.activeTargets[] | {job: .labels.job, namespace: .labels.namespace,
+       instance: .labels.instance, scrapeUrl, health, lastScrape, lastError}'
+curl --fail-with-body --silent --show-error http://localhost:9090/api/v1/targets | \
+  jq '.data.activeTargets | group_by(.labels.job) |
+       map({job: .[0].labels.job, targets: length, down: map(select(.health != "up")) | length})'
+curl --fail-with-body --silent --show-error --get http://localhost:9090/api/v1/query \
+  --data-urlencode 'query=count by (job, namespace, node_environment) (up)' | jq '.data.result'
+```
+
+`health: up` and an empty `lastError` indicate a successful scrape. A missing job/target
+can mean discovery filtered it out; there is no failed scrape to alert on in that case.
+Inspect **Service discovery** in Prometheus and the live Service annotations:
+
+```bash
+kubectl --context "$OBS_CONTEXT" get svc -A -o json | \
+  jq '.items[] | select(.metadata.annotations["prometheus.io/scrape"] != null) |
+       {namespace: .metadata.namespace, service: .metadata.name,
+        annotations: .metadata.annotations, ports: .spec.ports}'
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" get endpointslices
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" get networkpolicy
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  deploy/observability-prometheus-server -c prometheus-server --since=30m --tail=200
+kubectl --context "$OBS_CONTEXT" -n observability get configmap observability-prometheus-server \
+  -o go-template='{{index .data "prometheus.yml"}}'
+```
+
+Use the target's actual `scrapeUrl`, labels and errors to distinguish discovery,
+connection timeout (network/port), refused connection (process not listening), and
+HTTP 404/format errors (path or exporter). OpenSearch needs its exporter plugin.
+
+Paste these into Prometheus's query page or Grafana Explore with the Prometheus datasource:
+
+| Question | PromQL |
+| --- | --- |
+| Which discovered targets are failing? | `up == 0` |
+| Are targets absent or labels different? | `count by (job, namespace, node_environment) (up)` |
+| API requests per second, before adding lane filters | `sum by (namespace) (rate(platform_api_graphql_requests_total[5m]))` |
+| API request increase over an hour | `sum by (namespace) (increase(platform_api_graphql_requests_total[1h]))` |
+| Database queries per second | `sum by (namespace, database) (rate(platform_api_db_query_total[5m]))` |
+| Cache misses per second | `sum by (namespace) (rate(platform_api_cache_missed_total[5m]))` |
+| Node memory used, percent | `100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)` |
+| API CPU in cores (not percent) | `sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{container!="",container!="POD",pod=~".*platform-api-.*"}[5m]))` |
+| Container restarts in the last hour | `sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total[1h]))` |
+
+After discovery, narrow expressions with `{namespace="the-live-namespace"}`. These are
+examples over configured/expected metrics, not guaranteed live series. Dashboard panels
+also use `node_environment="production"`; remove that filter temporarily when finding
+why a panel is empty. No traffic can make ratios undefined. CPU rate `1` means one CPU core.
+
+To test an application exporter directly, first set `OBS_APP_NS` above and use the Service
+name from `kubectl get svc`. The built-in names use the namespace as their prefix:
+
+```bash
+# Choose one; each occupies a terminal.
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" \
+  port-forward "svc/${OBS_APP_NS}-api" 19000:9000
+# Other terminal:
+curl --fail-with-body --silent --show-error http://localhost:19000/metrics
+
+# ClickHouse alternative:
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" \
+  port-forward "svc/${OBS_APP_NS}-clickhouse" 19363:9363
+# Other terminal:
+curl --fail-with-body --silent --show-error http://localhost:19363/metrics
+
+# OpenSearch alternative:
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" \
+  port-forward "svc/${OBS_APP_NS}-opensearch" 19200:9200
+# Other terminal:
+curl --fail-with-body --silent --show-error http://localhost:19200/_prometheus/metrics
+```
+
+Port-forwarding verifies that an endpoint serves metrics; it does not test the network
+path from Prometheus or prove NetworkPolicy permits a scrape.
+
+## Log checks and queries
+
+With the Loki **gateway** forward on port 3100:
+
+```bash
+curl --fail-with-body --silent --show-error \
+  -H 'X-Scope-OrgID: default' http://localhost:3100/loki/api/v1/labels | jq .
+curl --fail-with-body --silent --show-error \
+  -H 'X-Scope-OrgID: default' http://localhost:3100/loki/api/v1/label/namespace/values | jq .
+curl --fail-with-body --silent --show-error --get \
+  -H 'X-Scope-OrgID: default' http://localhost:3100/loki/api/v1/query_range \
+  --data-urlencode 'query={container="api"}' \
+  --data-urlencode 'since=1h' --data-urlencode 'limit=20' | jq .
+```
+
+Expected: `status: success` and recent streams when there has been traffic. Empty results
+need time-range/namespace/source checks; do not assume Loki is broken. Expand the range
+in Explore and select labels actually returned by the API.
+
+In **Grafana → Explore → Loki**, replace `YOUR_NAMESPACE` with `OBS_APP_NS`'s value:
+
+```logql
+{namespace="YOUR_NAMESPACE", container="api"}
+{namespace="YOUR_NAMESPACE", container="api"} |~ "(?i)error|exception"
+{namespace="YOUR_NAMESPACE", container="api"} | json
+{namespace="YOUR_NAMESPACE", container="api"} |= "client_ip"
+{namespace="YOUR_NAMESPACE", container="api"} | geoip_country_code != ""
+```
+
+The error regex is a text search, not a definitive count of failed HTTP requests.
+Country fields are structured metadata; do not put them in the initial stream selector.
+For a one-minute log rate use:
+
+```logql
+sum by (namespace) (rate({container="api"}[1m]))
+```
+
+Compare logs directly from Kubernetes with the same pod's Loki stream:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n "$OBS_APP_NS" logs -l app=api \
+  --all-containers=true --prefix --since=15m --tail=100
+kubectl --context "$OBS_CONTEXT" -n observability logs -l app.kubernetes.io/name=alloy \
+  -c alloy --prefix --since=15m --tail=100
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  deploy/observability-loki-gateway -c nginx --since=15m --tail=100
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  statefulset/observability-loki -c loki --since=15m --tail=200
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  daemonset/loki-canary -c loki-canary --since=15m --tail=100
+```
+
+For multi-container or changed workload names, first inspect pods with `get pods` and
+`kubectl ... get pod POD -o jsonpath='{.spec.containers[*].name}'`.
+Alloy `429` responses suggest ingestion limits/backpressure; `401`/tenant errors suggest
+missing tenant headers; GCS `403` errors point to Loki identity/bucket permissions.
+Canary success tests a synthetic path; it does not prove application logs reach Loki.
+
+To verify the syslog/GeoIP mount on a chosen Alloy pod:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability get pod "$OBS_ALLOY_POD" -o json | \
+  jq '{node: .spec.nodeName, volumes: .spec.volumes,
+       containers: [.spec.containers[] | {name, volumeMounts}]}'
+kubectl --context "$OBS_CONTEXT" -n observability exec "$OBS_ALLOY_POD" -c alloy -- \
+  sh -c 'test -r /var/log/syslog && echo syslog-readable; test -s /geoip/location.mmdb && echo geoip-present'
+```
+
+No `syslog-readable` output is expected from the repository's current missing host-log
+mount. Even if the path exists, confirm it is the host's file and appropriate for the
+GKE node OS. See the [known gaps](handover/README.md#priority-questions-and-known-gaps).
+
+## Alert verification and response
+
+Open **Grafana → Alerting → Alert rules** and inspect both `High memory` and `High CPU load`
+in folder `cluster`. Open each rule, inspect its query results, current state and evaluation
+errors. Confirm there are series for the intended live workloads and that neither rule is
+paused. `NoData` and `Error` need investigation; they do not mean healthy.
+
+To list rule definitions through the local Grafana API (curl prompts for the admin password):
+
+```bash
+curl --fail-with-body --silent --show-error --user admin \
+  http://localhost:3000/api/v1/provisioning/alert-rules | \
+  jq '.[] | {uid, title, ruleGroup, folderUID, for, noDataState, execErrState, isPaused}'
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  deploy/observability-grafana -c grafana --since=30m --tail=200
+```
+
+Next open **Alerting → Contact points** (some versions place this under notification
+configuration), choose **OT Slack → Test → Send test notification**. This sends a real
+message. Coordinate the test with the channel owner and confirm receipt in
+`ot-k8s-cluster-alerts`. Test from **each** cluster. The test checks delivery, not the
+correctness of thresholds or rule queries. See [Grafana's Slack integration guide](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/configure-slack/).
+
+When an alert arrives:
+
+1. Record the environment, rule, labels and time; identify the affected node/pod.
+2. Open that cluster's Grafana rule and inspect the query. For memory, compare pod/node
+   usage and OOM events. For CPU, remember the configured threshold is 0.005 **cores**.
+3. Use the pod diagnostics below and application logs to find the cause; record any recent
+   deployment or scaling event. Do not restart every component as a first step.
+4. Follow the team's escalation contact agreed in the handover. There is no rota or
+   response-time policy in this repository.
+5. If planned work requires suppression, use **Alerting → Silences → New silence**;
+   select exact labels, add an owner/reason and a short expiry, then create it. Avoid a
+   broad silence on a shared channel. Verify it expires and the alert resolves afterward.
+
+Grafana's local state is ephemeral; UI-only silences/configuration may not survive pod
+replacement. Persistent rule changes belong in Git. Do not disable the entire alerting
+stack to hide one noisy query.
+
+## Change, validate and deploy
+
+### Edit and render locally
+
+Use shared values for changes to both clusters and a profile for an environment-specific
+change. For new application metrics, edit the application Service annotations
+(`prometheus.io/scrape`, `prometheus.io/port`, and optionally `prometheus.io/path`) and its
+metrics NetworkPolicy; verify the exporter first. Adding a ServiceMonitor alone is not
+sufficient here. Avoid attaching per-user/request/IP labels to Prometheus series.
+
+Build the pinned dependencies before validation on a fresh checkout:
+
+```bash
+(
+set -e
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo add grafana https://grafana.github.io/helm-charts
+helm dependency build helm/observability
+for obs_env in devcluster production; do
+  helm lint helm/observability -f "profiles/$obs_env/observability.yaml"
+  helm template observability helm/observability --namespace observability \
+    -f "profiles/$obs_env/observability.yaml" > "/tmp/observability-$obs_env.yaml"
+done
+jq empty helm/observability/dashboards/ot-dashboard.json
+git diff --check
+git diff -- helm/observability profiles/devcluster/observability.yaml profiles/production/observability.yaml
+)
+```
+
+The subshell stops at the first failed check without closing your terminal. Resolve any
+failure before deploying.
+
+Inspect `/tmp/observability-devcluster.yaml` and `/tmp/observability-production.yaml`,
+especially scrape jobs, alert rules, IAM annotations, CSI volumes and workload placement.
+A successful render proves template/schema validity, not valid PromQL/LogQL, working
+credentials, or successful alert delivery. Treat rendered files as local artifacts: charts
+may render generated credentials. Do not commit them.
+
+For dependency upgrades, edit the exact version in `Chart.yaml`, run
+`helm dependency update helm/observability`, review and commit the new `Chart.lock`, then
+repeat both renders. Read the upstream upgrade notes for the chosen versions before syncing;
+Loki schema/storage migrations in particular need a recovery plan.
+
+### Review and sync
+
+Commit the intended files and merge the reviewed change to `main` through the team's PR
+process. ArgoCD reads remote **main**, not your local working tree. Do not use `helm upgrade`
+or `helm rollback` for this ArgoCD-managed application.
+
+Connect the dev cluster and ArgoCD tunnel first. Review the intended revision and diff:
+
+```bash
+argocd app get observability --refresh
+argocd app diff observability
+```
+
+A diff exits nonzero when differences exist; read the output. Unexpected errors are not a
+diff approval. If the change is correct, deploy development:
+
+```bash
+test "$OBS_ENV" = devcluster && \
+  test "$(kubectl config current-context)" = "$OBS_CONTEXT" && \
+  make deploy-observability-dev
+```
+
+Repeat the health, target, log and alert checks. Then stop the development tunnels,
+select production, re-establish its ArgoCD tunnel/login and review its diff. Deploy:
+
+```bash
+test "$OBS_ENV" = production && \
+  test "$(kubectl config current-context)" = "$OBS_CONTEXT" && \
+  make deploy-observability-prod
+```
+
+Both targets apply the Application manifest, wait for any previous operation, sync with
+`--prune`, and wait up to 900 seconds for sync/health. **The observability production target
+has no interactive confirmation**, unlike some other production targets. `--prune` deletes
+resources removed from desired Git state. The root namespace is also chart-managed; inspect
+the diff before changes that remove resources.
+
+```bash
+argocd app wait observability --sync --health --timeout 900
+argocd app get observability
+kubectl --context "$OBS_CONTEXT" -n observability get pods,pvc
+```
+
+If starting a fresh cluster, infrastructure/IAM and ArgoCD must already exist. Use the
+Terraform procedure below and the repository's `bootstrap-argocd-dev` or
+`bootstrap-argocd-prod` targets before observability, with the owner's full cluster setup
+procedure. Do not bootstrap or recreate an existing cluster to troubleshoot monitoring.
+
+### Dashboard and alert changes
+
+To preserve an edited OT Dash, open **Dashboards → OT Dash → Settings → JSON Model**
+(or Export → JSON in the installed UI), copy the dashboard object and replace
+`helm/observability/dashboards/ot-dashboard.json`. Preserve its UID and datasource UIDs.
+Alternatively, export the running dashboard with the Grafana forward open:
+
+```bash
+curl --fail-with-body --silent --show-error --user admin \
+  http://localhost:3000/api/dashboards/uid/dde21982-294c-47be-b5ee-032de07f75a6 | \
+  jq -e '.dashboard | .id = null' > /tmp/ot-dashboard-export.json
+jq empty /tmp/ot-dashboard-export.json
+```
+
+Review the export, then copy it into the chart file if it is the intended change. For a
+new separate dashboard, add a JSON file **and** a ConfigMap template entry labelled
+`grafana_dashboard`; the existing template loads only `ot-dashboard.json`.
+To change a datasource, edit `templates/secrets.yaml`, retaining UIDs used by panels/rules.
+
+For alert changes, edit `grafana.alerting.rules.yaml` in the shared values. Use each rule's
+**Export** action in Grafana to obtain provisioning YAML for a new rule, then merge it into
+the values without discarding existing rules. Give new rules unique UIDs, specify the
+intended threshold units, evaluation interval, pending duration, no-data/error states and
+contact point. Consolidate/uniquely identify rule groups after confirming current behaviour.
+Validate, sync dev, inspect both rules, and then sync production as above.
+
+Provisioned resources are managed by files/sidecars; UI edits can be rejected or overwritten.
+Unprovisioned edits can disappear when Grafana's pod is replaced. Check sidecars if a
+committed dashboard or datasource does not appear:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability get configmap -l grafana_dashboard
+kubectl --context "$OBS_CONTEXT" -n observability get secret -l grafana_datasource
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  deploy/observability-grafana -c grafana-sc-dashboard --since=30m --tail=100
+kubectl --context "$OBS_CONTEXT" -n observability logs \
+  deploy/observability-grafana -c grafana-sc-datasources --since=30m --tail=100
+```
+
+## Rollback
+
+Capture the current revision and inspect history before changing anything:
+
+```bash
+argocd app get observability
+argocd app history observability
+git log --oneline -- helm/observability profiles/devcluster/observability.yaml profiles/production/observability.yaml
+```
+
+The durable rollback is a reviewed Git revert of the bad change, merged to `main`, then
+manual sync of the affected environment(s). On a clean branch, use `git revert BAD_COMMIT`
+(replace `BAD_COMMIT` with the identified commit; merge commits need the appropriate
+mainline handling), review the resulting diff, and follow the deployment steps above.
+
+For incident recovery when the owner agrees an immediate prior deployment is compatible:
+
+```bash
+# Replace the history ID with the known-good row from app history.
+argocd app rollback observability REPLACE_WITH_HISTORY_ID
+argocd app wait observability --health --timeout 900
+```
+
+The ID is a deployment-history ID, not a Git commit; see the
+[ArgoCD rollback reference](https://argo-cd.readthedocs.io/en/stable/user-guide/commands/argocd_app_rollback/).
+
+This changes live resources without reverting `main`; reconcile Git immediately afterward.
+The application may remain `OutOfSync`, and another sync of unchanged `main` can reapply the
+bad version. Application rollback does not undo Terraform, restore deleted data, reverse a
+storage/schema migration, or recover Grafana UI-only state. Do not delete PVCs/buckets to
+make a rollback succeed. Recheck ingestion, queries and alerts after recovery.
+
+## Slack setup and token rotation
+
+Both environments consume **the same** global Secret Manager secret in eu-dev. The CSI
+SecretProviderClass appends `/versions/latest`; Grafana loads the file only at process
+startup. The top-level `alerting.enabled` value does not gate this mount/provisioning.
+
+Inspect metadata/access without printing the token:
+
+```bash
+gcloud secrets describe slack-token --project=open-targets-eu-dev
+gcloud secrets versions list slack-token --project=open-targets-eu-dev
+gcloud secrets get-iam-policy slack-token --project=open-targets-eu-dev
+kubectl --context "$OBS_CONTEXT" -n observability get secretproviderclass slack-token -o yaml
+kubectl --context "$OBS_CONTEXT" -n observability get sa grafana-sa -o yaml
+kubectl --context "$OBS_CONTEXT" -n observability exec deploy/observability-grafana -c grafana -- \
+  sh -c 'test -s /mnt/secrets/slack/slack_token && echo token-file-present'
+```
+
+For initial setup: have the Slack app owner supply a valid bot token and channel access;
+create the secret if it genuinely does not exist (`gcloud secrets create slack-token
+--project=open-targets-eu-dev --replication-policy=automatic`). Add a version, then apply
+each environment's Terraform so both `grafana-sa` principals have `secretAccessor` on
+this secret and GKE's Secret Manager add-on is enabled. Deploy observability only after
+these dependencies exist. Do not replace an existing secret/app merely because you lack access.
+
+For rotation:
+
+1. Have the Slack app owner generate/approve the replacement credential and confirm its
+   scopes/channel membership using the [Slack integration setup](https://grafana.com/docs/grafana/latest/alerting/configure-notifications/manage-contact-points/integrations/configure-slack/).
+2. Store the token in a local file using an editor/secret manager export, outside Git.
+   Do not put its value into a shell command, Helm values or a ticket. Set the absolute path:
+
+   ```bash
+   export OBS_SLACK_TOKEN_FILE=/absolute/path/to/new-slack-token.txt
+   chmod 600 "$OBS_SLACK_TOKEN_FILE"
+   gcloud secrets versions add slack-token --project=open-targets-eu-dev \
+     --data-file="$OBS_SLACK_TOKEN_FILE"
+   ```
+
+3. Record the new version number. Export any needed Grafana UI-only changes **before**
+   restarting, because the configured database storage is ephemeral. Select devcluster,
+   then restart and verify:
+
+   ```bash
+   kubectl --context "$OBS_CONTEXT" -n observability rollout restart deployment/observability-grafana
+   kubectl --context "$OBS_CONTEXT" -n observability rollout status deployment/observability-grafana --timeout=300s
+   ```
+
+   Secret Manager's `latest` lookup and IAM changes can take time to propagate; see
+   [resource consistency](https://docs.cloud.google.com/secret-manager/docs/access-secret-version#resource-consistency).
+   If the new credential is not picked up, verify version/access propagation before retrying.
+
+4. Reopen its Grafana forward; verify the file, both rules, and an OT Slack test message.
+   Select production and repeat the restart and checks there. A rotated mounted file alone
+   does not update a running Grafana process's exported token.
+5. Once both clusters succeed, coordinate revocation of the old Slack credential and
+   disposal of the local file using the team's secret-handling process. Disabling a Secret
+   Manager version does not itself revoke the credential in Slack.
+
+If the new version is bad, add a **new latest version** containing a still-valid known-good
+credential, then restart/test both Grafana instances. `latest` does not reliably fall back
+to an older enabled version when the newest is disabled. If the old token is revoked, the
+Slack app owner must issue a working replacement. Confirm the recovery path with them today.
+
+## GeoIP database refresh
+
+The earlier README names the
+[IP database transformer repository](https://github.com/opentargets/platform-deployment-ipdb-transformer)
+as the generator. Its actual workflow and inputs are not in this checkout. During handover,
+open that repository's **Actions** tab with the owner, identify the manual workflow, record
+its inputs and required secrets, and run **Run workflow** if an update is due. Confirm the
+successful run uploaded this exact object; do not invent a workflow name or generation command.
+
+```bash
+gcloud storage objects describe gs://open-targets-ops/observability/geoip.mmdb
+kubectl --context "$OBS_CONTEXT" -n observability logs -l app.kubernetes.io/name=alloy \
+  -c geoip-init --prefix --tail=100
+```
+
+Record the object's update time/generation and the generating workflow run URL.
+The init container downloads at startup, so select development and restart Alloy to pick
+up the new file (log forwarding can briefly pause on each restarting node):
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability rollout restart daemonset/observability-alloy
+kubectl --context "$OBS_CONTEXT" -n observability rollout status daemonset/observability-alloy --timeout=600s
+kubectl --context "$OBS_CONTEXT" -n observability get pods -l app.kubernetes.io/name=alloy -o wide
+```
+
+Inspect the new pods' `geoip-init` logs and nonempty `/geoip/location.mmdb`; confirm recent
+API logs with `client_ip` have country metadata. Then repeat for production. Non-JSON,
+missing, private or unresolvable IPs need not produce country metadata. The current init
+script can print success after a failed download: verify the file rather than its last log line.
+There is no scheduled refresh defined in this repository.
+
+## Infrastructure, capacity and retention
+
+Read-only inspection for the selected environment:
+
+```bash
+gcloud container clusters describe "$OBS_ENV" --zone "$OBS_ZONE" --project "$OBS_PROJECT" \
+  --format='yaml(name,location,workloadIdentityConfig,secretManagerConfig,loggingConfig,monitoringConfig)'
+gcloud container node-pools describe "${OBS_ENV}-ops" \
+  --cluster "$OBS_ENV" --zone "$OBS_ZONE" --project "$OBS_PROJECT"
+kubectl --context "$OBS_CONTEXT" top nodes
+kubectl --context "$OBS_CONTEXT" -n observability top pods --containers
+kubectl --context "$OBS_CONTEXT" -n observability get pvc
+kubectl --context "$OBS_CONTEXT" get storageclass hyperdisk-balanced -o yaml
+kubectl --context "$OBS_CONTEXT" -n observability get pods -o json | \
+  jq '.items[] | {pod: .metadata.name, node: .spec.nodeName,
+       resources: [.spec.containers[] | {name, resources}]}'
+gcloud storage buckets describe "gs://${OBS_ENV}-loki-gcp-chunks"
+gcloud storage buckets describe "gs://${OBS_ENV}-loki-gcp-ruler"
+gcloud iam service-accounts get-iam-policy "${OBS_ENV}-node@${OBS_PROJECT}.iam.gserviceaccount.com" \
+  --project "$OBS_PROJECT"
+gcloud projects get-iam-policy "$OBS_PROJECT" --flatten='bindings[].members' \
+  --filter="bindings.members:serviceAccount:${OBS_ENV}-node@${OBS_PROJECT}.iam.gserviceaccount.com" \
+  --format='table(bindings.role)'
+gcloud storage buckets get-iam-policy gs://open-targets-ops
+```
+
+`kubectl top` depends on the cluster metrics API, separate from this Prometheus server.
+If unavailable, use Prometheus and `kubectl describe node`. Scheduling uses **requests**,
+not current utilization, so compare both before enlarging the ops pool. PVC capacity is not
+used space; where available, query `kubelet_volume_stats_used_bytes /
+kubelet_volume_stats_capacity_bytes` in Prometheus, or inspect the mount with a container tool:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability exec deploy/observability-prometheus-server \
+  -c prometheus-server -- df -h /data
+kubectl --context "$OBS_CONTEXT" -n observability exec statefulset/observability-loki \
+  -c loki -- df -h /var/loki
+```
+
+If an image lacks `df`, use kubelet volume metrics; do not install tools into a running
+production container just for this check.
+
+Change ops node capacity in `profiles/$OBS_ENV/variables.tfvars`; change container
+requests/limits and Prometheus retention in Helm values/profiles. GCS lifecycle rules
+are in Terraform. Raising `retention: 30d` without enough disk can fill Prometheus storage;
+Loki object lifecycle and compactor retention need a coordinated design. Do not alter
+past Loki schema entries to change storage history.
+
+For Terraform changes, authenticate, select the environment, initialise the matching
+state prefix, and inspect a saved plan before applying it. This Terraform root manages
+the **whole cluster**, not just observability:
+
+```bash
+terraform -chdir=terraform init -reconfigure -backend-config="prefix=terraform/$OBS_ENV"
+terraform -chdir=terraform workspace show
+terraform -chdir=terraform output observability_config
+terraform -chdir=terraform plan -var-file="../profiles/$OBS_ENV/variables.tfvars" \
+  -out="/tmp/observability-$OBS_ENV.tfplan"
+terraform -chdir=terraform show "/tmp/observability-$OBS_ENV.tfplan"
+# After reviewing the complete plan and following the team's change process:
+terraform -chdir=terraform apply "/tmp/observability-$OBS_ENV.tfplan"
+```
+
+State lives in `gs://open-targets-ops` under the selected prefix. Workspaces can further
+change the state path; confirm the team's workspace (normally `default`) before planning.
+Do not apply if outputs identify the wrong environment. Keep plan/state files private and
+out of Git. Re-run Helm sync only if Kubernetes configuration also changed.
+The `make deploy-cluster-dev/prod` shortcuts run Terraform apply for the whole cluster;
+production also initialises with `-upgrade`, so a reviewed plan is easier to assess.
+
+For disk expansion, first verify `allowVolumeExpansion`, actual PVC names, chart ownership
+and a recovery plan with the owner. Increase the desired values in Git and inspect the
+rendered diff. Loki's StatefulSet `volumeClaimTemplates` can require a specific expansion
+procedure because existing templates are immutable; merely changing Helm size may fail.
+No tested expansion or backup/restore procedure is supplied here—have the owner document
+and demonstrate it. Never delete a PVC as a shortcut to resizing or recovery.
+
+## Troubleshooting
+
+| Symptom | First check | Next step |
+| --- | --- | --- |
+| ArgoCD OutOfSync after merge | `argocd app diff observability` | Manual sync is expected; review and use deployment procedure. |
+| ArgoCD comparison/sync error | `argocd app get observability` | Inspect conditions: Git/chart access, render errors, CRDs or immutable fields. Reproduce Helm render locally. |
+| Pending pod | Pod `describe`, events, node requests/taints, PVC | Correct capacity, placement or storage cause in source configuration. |
+| CrashLoopBackOff / OOMKilled | Current and `--previous` container logs; pod status | Identify bad config, missing secrets, memory pressure or storage failure before a restart. |
+| Grafana stuck mounting a volume | Pod events, SecretProviderClass, secret metadata/IAM | Verify GKE add-on, `grafana-sa` principal and both projects' permissions. |
+| Grafana has no OT Dash/datasources | Labelled ConfigMap/Secret and sidecar logs | Confirm expected files, namespace, labels and datasource UIDs. |
+| Dashboard is empty | Time range, datasource, target health, label discovery | Check live namespace/node filters and actual traffic. Avoid assuming staging/PPP exclusion. |
+| API/DB metrics missing | Targets, annotations, endpoints, direct exporter test | Verify metrics port/path, exporter/plugin and Prometheus NetworkPolicy. |
+| App logs absent in Loki | Compare `kubectl logs` with Alloy on that node | Check discovery/RBAC, dropped streams, pipeline errors, gateway, tenant and Loki writes. |
+| Syslog missing but pod logs work | Alloy volume mounts and readable host file | Current rendered config lacks `/var/log` host mount; resolve the collection design. |
+| Country map empty | API `client_ip`, GeoIP file and init logs | Refresh a valid DB, check JSON/metadata and dashboard filtering. |
+| Loki GCS 403 | `loki-sa` annotation, Workload Identity binding, project storage role | Check the environment's chunks bucket, not only GeoIP bucket read access. |
+| Loki slow / 429 / write failures | Loki/gateway/Alloy logs, disk, memory and caches | Check query range, load, limits and backpressure; coordinate capacity changes. |
+| Slack messages missing | Both rules, evaluation states, contact-point test, Grafana logs | Check token/channel permissions, CSI mount, silences and startup-time token; restart after rotation. |
+| Grafana UI changes vanished | Pod replacement history and provisioning files | Restore exported content into Git; local Grafana data is currently ephemeral. |
+
+Choose the affected pod and container from `get pods`; do not paste the placeholders unchanged:
+
+```bash
+export OBS_POD=REPLACE_WITH_POD_NAME
+export OBS_CONTAINER=REPLACE_WITH_CONTAINER_NAME
+kubectl --context "$OBS_CONTEXT" -n observability describe pod "$OBS_POD"
+kubectl --context "$OBS_CONTEXT" -n observability logs "$OBS_POD" -c "$OBS_CONTAINER" \
+  --since=30m --tail=200
+kubectl --context "$OBS_CONTEXT" -n observability logs "$OBS_POD" -c "$OBS_CONTAINER" \
+  --previous --tail=200
+kubectl --context "$OBS_CONTEXT" -n observability get pod "$OBS_POD" -o json | \
+  jq '{init: .status.initContainerStatuses, containers: .status.containerStatuses}'
+```
+
+`--previous` works only when a prior container instance exists. For application incidents,
+replace `-n observability` with `-n "$OBS_APP_NS"` and select that application's pod.
+Use `kubectl describe node NODE_NAME` for scheduling/pressure and `kubectl -n observability
+describe pvc PVC_NAME` for disk events, adding `--context "$OBS_CONTEXT"` in both cases.
+
+After identifying/fixing a cause, a controlled restart can reload configuration or recover
+a stuck process. It interrupts the single-replica components; export Grafana UI changes first.
+Restart only the affected controller, then verify its rollout and data path. For example:
+
+```bash
+kubectl --context "$OBS_CONTEXT" -n observability rollout restart deployment/observability-prometheus-server
+kubectl --context "$OBS_CONTEXT" -n observability rollout status deployment/observability-prometheus-server --timeout=600s
+# For Loki, if a restart is the chosen recovery action:
+kubectl --context "$OBS_CONTEXT" -n observability rollout restart statefulset/observability-loki
+kubectl --context "$OBS_CONTEXT" -n observability rollout status statefulset/observability-loki --timeout=600s
+```
+
+Prometheus, Grafana and Loki each run one replica; there is no high availability here. If monitoring is
+unavailable, inspect the application directly with Kubernetes, and use any independent
+GCP/uptime monitoring established during handover. GKE logging/monitoring defaults and
+out-of-repo policies must be verified; this repo does not define their alert coverage.
+Record incident times, environment, Git revision, errors and actions, without copying
+credentials or sensitive raw request logs into public issues.

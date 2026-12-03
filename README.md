@@ -25,6 +25,24 @@ The observability stack (Prometheus, Grafana, Loki, Alloy) is documented in
 [known gaps](docs/observability/gaps.md),
 [runbook](docs/observability/runbook.md).
 
+# AI starts here
+
+Start with the [observability handover checklist](docs/observability/handover/README.md)
+if you are taking over ownership. It lists the questions to resolve with the outgoing
+owner and a practical walkthrough to do together.
+
+- [Observability README](docs/observability/README.md): beginner's overview, architecture,
+  metrics and logs, dashboards, alerts, storage, configuration, and known limitations.
+- [Operational runbook](docs/observability/runbook.md): copyable commands for access,
+  health checks, queries, deployment, rollback, troubleshooting, Slack token rotation,
+  GeoIP updates, and infrastructure changes.
+
+The stack runs in `devcluster` and `production`; there is no local deployment.
+Both observability ArgoCD Applications track `main` and require **manual sync** in
+the checked-in configuration. A merge alone does not deploy them. For first access,
+follow [connect to a cluster](docs/observability/runbook.md#connect-to-a-cluster), then
+run `make port-forward-grafana` and open <http://localhost:3000>.
+
 Release process: https://opentargets.org/technical-knowledge-base/platform/release-process/
 
 ## Copyright

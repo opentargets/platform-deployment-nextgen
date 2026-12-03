@@ -315,3 +315,272 @@ The `local` (minikube) environment has **no** observability deployment. There is
 ## Out of scope
 
 This document covers the observability stack only. It does not cover Terraform provisioning of the GKE clusters, node pools and GCS buckets.
+
+# AI starts here
+
+**Taking over today?** Start with the [handover checklist](handover/README.md). It contains
+prioritised questions, a walkthrough and a place to record answers without secrets.
+
+## Start here
+
+1. [Connect to a cluster](runbook.md#connect-to-a-cluster) and [open the UIs](runbook.md#open-the-uis).
+2. [Check health](runbook.md#daily-health-check), [find the live application](runbook.md#find-the-live-application), and query [metrics](runbook.md#metrics-checks-and-queries) and [logs](runbook.md#log-checks-and-queries).
+3. [Verify alerts](runbook.md#alert-verification-and-response) and [investigate problems](runbook.md#troubleshooting).
+4. [Change, validate and deploy](runbook.md#change-validate-and-deploy), or [roll back](runbook.md#rollback).
+5. Maintain [Slack credentials](runbook.md#slack-setup-and-token-rotation), [GeoIP](runbook.md#geoip-database-refresh), and [capacity/storage](runbook.md#infrastructure-capacity-and-retention).
+
+## Basic vocabulary
+
+| Term | Meaning here |
+| --- | --- |
+| Metrics / PromQL | Numbers sampled over time, stored in Prometheus / the language for querying them. |
+| Logs / LogQL | Individual messages collected by Alloy and stored in Loki / the language for querying them. |
+| Dashboard / datasource | A Grafana page of charts and queries / the service supplying those results. |
+| Alert / contact point | A query with a threshold and duration / the notification destination. Grafana evaluates our alerts. |
+| Trace | A request's path across services. No distributed tracing pipeline or trace store is configured here. |
+| Target / scrape | A metrics endpoint / Prometheus fetching it. `up=1` means a successful scrape, not a guarantee that user requests succeed. |
+| Label / time series | A dimension such as namespace or pod / one metric with its particular labels. Unbounded label values increase memory and cost. |
+| Namespace / context | A Kubernetes resource grouping / the cluster and credentials used by commands. |
+| Deployment / StatefulSet / DaemonSet | Controllers for interchangeable pods / stable pods with storage / a pod on each eligible node. |
+| PVC | PersistentVolumeClaim: a request for persistent disk. It is not a backup. |
+| Helm / ArgoCD / Terraform | Renders Kubernetes resources / applies Git's desired resources / manages GCP infrastructure and IAM. |
+
+## Environments
+
+| Setting | Development | Production |
+| --- | --- | --- |
+| Profile and cluster name | `devcluster` | `production` |
+| GCP project | `open-targets-eu-dev` | `open-targets-prod` |
+| Zone | `europe-west1-c` | `europe-west1-d` |
+| Namespace / ArgoCD Application | `observability` / `observability` | `observability` / `observability` |
+| Application manifest | [devcluster](../../argocd/devcluster-observability.yaml) | [production](../../argocd/production-observability.yaml) |
+| Values overlay | [devcluster](../../profiles/devcluster/observability.yaml) | [production](../../profiles/production/observability.yaml) |
+| Loki chunks bucket | `devcluster-loki-gcp-chunks` | `production-loki-gcp-chunks` |
+| Loki ruler bucket | `devcluster-loki-gcp-ruler` | `production-loki-gcp-ruler` |
+| Loki / Alloy Google service account | `devcluster-node@open-targets-eu-dev.iam.gserviceaccount.com` | `production-node@open-targets-prod.iam.gserviceaccount.com` |
+| Pod log `cluster` label | `devcluster` | `production` |
+
+Both clusters contain a live lane and potentially a staging lane. Blue and green are
+release colours, not permanent live/staging identities. The router's `prodColour` selects
+the live colour and `stagingEnabled` controls the idle lane. Discover the live namespace
+before filtering. A metric's `node_environment="production"` denotes a **node pool**, even
+in the dev cluster. There is no local/minikube observability profile or Application.
+
+## Architecture and components
+
+```mermaid
+flowchart LR
+  API[Platform API :9000/metrics] --> P[Prometheus]
+  CH[ClickHouse :9363/metrics] --> P
+  OS[OpenSearch :9200/_prometheus/metrics] --> P
+  K[Kubelet, cAdvisor and exporters] --> P
+  POD[Pod logs via Kubernetes API] --> A[Alloy]
+  SYS[Node syslog: host mount missing] -.-> A
+  GEO[GeoIP database in GCS] --> A
+  A --> GW[Loki gateway]
+  GW --> L[Loki]
+  L --> GCS[GCS log buckets]
+  P --> G[Grafana dashboards and alerts]
+  L --> G
+  SM[Secret Manager Slack token] --> G
+  G --> S[OT Slack]
+```
+
+Versions are pinned by [Chart.yaml](../../helm/observability/Chart.yaml) and
+[Chart.lock](../../helm/observability/Chart.lock). Application versions are from the bundled
+charts, not a live cluster inventory.
+
+| Component | Chart / application version | Role and rendered workload |
+| --- | --- | --- |
+| Prometheus | `27.39.0` / `v3.6.0` | `observability-prometheus-server` Deployment; collects and stores metrics. |
+| Grafana | `10.5.15` / `12.3.1` | `observability-grafana` Deployment; dashboards and alert evaluation. |
+| Loki | `7.0.0` / `3.6.7` | `observability-loki` StatefulSet, single-binary mode, one replica. |
+| Alloy | `1.8.0` / `v1.16.0` | `observability-alloy` DaemonSet; collects/enriches logs. |
+| kube-state-metrics | Prometheus dependency | `observability-kube-state-metrics` Deployment; Kubernetes object state. |
+| node-exporter | Prometheus dependency | `observability-prometheus-node-exporter` DaemonSet; host CPU, memory, disk and network. |
+| Pushgateway | Prometheus dependency | `observability-prometheus-pushgateway` Deployment; pushed batch-job metrics. No producer is defined here. |
+| Loki gateway | Loki dependency | `observability-loki-gateway` Deployment; nginx routes writes and queries. |
+| Loki caches | Loki dependency | `observability-loki-chunks-cache` and `observability-loki-results-cache` StatefulSets; memcached query acceleration. |
+| Loki canary | Loki dependency | `loki-canary` **DaemonSet** on eligible ops nodes; synthetic checks. `replicas: 1` in values does not make it a Deployment. |
+
+Most components require `pool=ops` and tolerate `workload=ops:NoSchedule`. Alloy and
+node-exporter instead exclude `pool=staging` for per-node coverage. Both environments
+configure 1–2 ops nodes, machine type `c4d-standard-4`, with 30 GB boot disks. Boot disks
+are separate from PVCs. Prometheus requests 1 CPU / 4 Gi memory and limits memory to 6 Gi.
+Loki single-binary has no explicit CPU/memory requests or limits in the current chart
+render. Other components consume capacity too; inspect rendered/live requests before resizing.
+
+## Where to change things
+
+| Change | Source of truth |
+| --- | --- |
+| Shared scrape jobs, Alloy pipeline, resources, Grafana alerts and Prometheus retention | [helm/observability/values.yaml](../../helm/observability/values.yaml) |
+| Environment buckets, IAM annotations and log cluster labels | `profiles/<environment>/observability.yaml` (linked above) |
+| Dependency versions | `helm/observability/Chart.yaml` and `Chart.lock` |
+| OT Dash | [ot-dashboard.json](../../helm/observability/dashboards/ot-dashboard.json) |
+| Dashboard ConfigMap | [templates/configmaps.yaml](../../helm/observability/templates/configmaps.yaml) |
+| Datasources and Slack SecretProviderClass | [templates/secrets.yaml](../../helm/observability/templates/secrets.yaml) |
+| Application scrape annotations and ports | [services.yaml](../../helm/platform/templates/services.yaml), [_helpers.tpl](../../helm/platform/templates/_helpers.tpl) |
+| Metrics NetworkPolicies / OpenSearch exporter installation | `helm/platform/templates/{api,clickhouse,opensearch}.yaml` |
+| ClickHouse metrics and internal log retention | [config.xml](../../helm/platform/files/clickhouse/config.xml) |
+| API log level | `api.logLevel` in platform values/profiles; passed as `PLATFORM_API_LOG_LEVEL` |
+| GKE, ops pool, buckets and Secret Manager add-on | [terraform/main.tf](../../terraform/main.tf), `profiles/<environment>/variables.tfvars` |
+| Workload Identity and grants | [terraform/security.tf](../../terraform/security.tf) |
+| Deployment/port-forward shortcuts | [Makefile](../../Makefile) |
+
+Precedence: upstream chart defaults → shared observability values → environment overlay.
+**Helm replaces whole lists**, including scrape jobs and tolerations. A profile defining
+`scrape_configs` replaces every shared job. Validate both environments after edits.
+
+Both observability Applications track `main` and omit `spec.syncPolicy.automated`.
+They therefore require **manual sync** in this repository. The Makefile explicitly syncs
+with `--prune`; a merge alone does not deploy. Check live policy for out-of-band changes.
+This corrects the earlier automatic-sync claim; see [ArgoCD sync policy](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/).
+Makefile help calls these Helm deployments, but the targets actually use ArgoCD.
+
+## Metrics pipeline and coverage
+
+There are **ten** explicit scrape jobs. The rendered default scrape interval is 1 minute,
+timeout 10 seconds. Slow jobs override this to 5 minutes / 30 seconds.
+
+| Job | Discovery / endpoint |
+| --- | --- |
+| `prometheus` | `localhost:9090` |
+| `kubernetes-apiservers` | API server `/metrics` over HTTPS |
+| `kubernetes-nodes` | Kubelet `/metrics` through API-server node proxy; **not** node-exporter |
+| `kubernetes-nodes-cadvisor` | Kubelet `/metrics/cadvisor` through the same proxy |
+| `kubernetes-service-endpoints` | Services with `prometheus.io/scrape: "true"`, including exporters |
+| `kubernetes-service-endpoints-slow` | Services explicitly marked `prometheus.io/scrape_slow: "true"` |
+| `prometheus-pushgateway` | Services with `prometheus.io/probe: pushgateway` |
+| `kubernetes-pods` | Pods with `prometheus.io/scrape: "true"` |
+| `kubernetes-pods-slow` | Pods explicitly marked `prometheus.io/scrape_slow: "true"` |
+| `opensearch` | All `app=opensearch` pods, port `9200`, path `/_prometheus/metrics` |
+
+Fast jobs drop slow-marked targets: these are separate sets, not two resolutions of every
+target. There is no blackbox-exporter/external uptime job. This is standalone Prometheus,
+not kube-prometheus-stack; a ServiceMonitor alone does not configure these jobs.
+
+API metrics use **9000**, separate from HTTP 8080. ClickHouse uses **9363**; the fast endpoint
+job drops its 8123/9000 ports. OpenSearch uses the exporter plugin on **9200**, not performance
+analyzer port 9600. Its pod setup installs the plugin. Application metrics NetworkPolicies
+admit Prometheus from namespace `observability` to these ports.
+
+Coverage is uneven:
+
+- API/ClickHouse/OpenSearch **Service** annotations enable Platform and disable PPP.
+  The dedicated OpenSearch **pod** job has no PPP/staging exclusion and can collect both.
+- Several jobs drop names containing `staging`; blue/green names need not contain that
+  word. Those rules do not reliably identify the idle colour. Node/cAdvisor jobs are
+  also not globally filtered to the live lane.
+- The fast endpoint job extracts `node_environment` from GKE node names. It is not
+  present on every job; database pool names differ. Inspect actual labels first.
+- `honor_labels: true` on endpoint, pod and OpenSearch jobs lets target labels take precedence.
+- Router, webapp and AI API have no dedicated application metrics scrape configured here.
+
+See [target diagnostics and PromQL](runbook.md#metrics-checks-and-queries).
+`rate(counter[5m])` is per second; `increase(counter[1h])` is the increase over an hour.
+An empty result can mean missing targets/labels or no traffic; it is not a healthy zero.
+
+## Logs pipeline and GeoIP
+
+Alloy config lives in `alloy.alloy.configMap.content`. Pod discovery is restricted to
+`spec.nodeName=$HOSTNAME`, with `HOSTNAME` set by the chart to the Kubernetes node name.
+**`loki.source.kubernetes` reads pod logs via the Kubernetes API**, despite the relabelled
+`__path__`. It is not a pod file tailer; see the [Alloy source reference](https://grafana.com/docs/alloy/latest/reference/components/loki/loki.source.kubernetes/).
+
+A separate `local.file_match` / `loki.source.file` pipeline attempts `/var/log/syslog`.
+The rendered pod has **no host `/var/log` mount**. Treat node syslog collection as unverified.
+A configured path does not establish that host logs are available.
+
+Pod labels include `namespace`, `pod`, `container`, `app`, `job`, `container_runtime` and
+`cluster`. `job` is `<namespace>/<container>`. `app` comes from `app.kubernetes.io/name`,
+so pods using only `app: api` may not populate it. Start queries with namespace/container.
+Node logs use `log_source=node_logs`. Dev's initial `cluster=dev_cluster` is followed by a
+static-label stage setting `cluster=devcluster`; inspect actual and historical labels.
+
+Both pipelines contain intended infrastructure exclusions. The combined `app,container`
+source is matched against a single-name regex; do not assume every listed component is
+excluded without inspecting live streams/drop metrics.
+
+Pod processing extracts JSON `client_ip`, resolves it using `/geoip/location.mmdb`, and
+attaches country/continent names and codes as structured metadata. This avoids adding
+indexed stream labels. The original IP remains in the body; confirm access/retention
+requirements. Country fields can be filtered after the LogQL stream selector.
+
+`geoip-init` downloads `gs://open-targets-ops/observability/geoip.mmdb` into an `emptyDir`
+at startup. Existing pods need restarting to pick up updates. Its `{1..5}` loop runs
+under `sh` and does not reliably fail on download failure; the final success message is
+not proof. Verify the file. Previous documentation names the
+[IP database transformer](https://github.com/opentargets/platform-deployment-ipdb-transformer)
+as a manually run generator; workflow access, inputs and cadence need owner confirmation.
+
+Alloy writes and Grafana queries use `observability-loki-gateway`, with tenant header
+`X-Scope-OrgID: default`. This selects a tenant; it is not a password.
+See [LogQL and ingestion checks](runbook.md#log-checks-and-queries).
+
+## Storage, retention and identity
+
+| Data | Configuration | Consequence |
+| --- | --- | --- |
+| Prometheus | One replica; 30 Gi `hyperdisk-balanced` PVC; `retention: 30d` | Disk must hold the history. No remote-write or metrics backup is configured here. |
+| Loki | One replica, replication factor 1; 12 Gi `hyperdisk-balanced` PVC plus GCS | Local state/WAL is still important; loss can lose unflushed logs. |
+| Loki GCS | TSDB v13 from `2024-04-01`, prefix `loki_index_`, index period `24h`; both buckets delete objects at age 30 days | Object lifecycle is not a verified compactor retention policy or exact 30-day query guarantee. No explicit compactor retention is configured. |
+| Grafana | Persistence disabled by chart default; rendered database volume is `emptyDir` | Pod replacement loses local UI-only data/users/alert state. Git-provisioned objects can be recreated. Export needed changes first. |
+| ClickHouse internal logs | Selected system log tables have 3-day TTL; console logging at `error` | Separate from Loki retention. |
+
+Both Loki buckets set `force_destroy=true`: Terraform deletion can remove stored logs.
+No observability backup/restore process is defined here. Obtain tested recovery procedures
+and acceptable data loss/downtime from the owner.
+
+Workload Identity maps Kubernetes accounts `observability/loki-sa` and
+`observability/alloy-sa` to the environment's Google **node service account**.
+Terraform grants that account project-level `roles/storage.admin`, supplying Loki bucket
+read/write access. The production-only `roles/storage.objectViewer` grant on
+**open-targets-ops** supports shared GeoIP access; it is not Loki chunks write access.
+Dev's effective shared-bucket access also needs verification.
+
+Grafana's `observability/grafana-sa` directly receives Secret Manager access through a
+Workload Identity principal. Each environment's Terraform grants that identity access to
+`projects/open-targets-eu-dev/secrets/slack-token`; production access crosses projects.
+Use [IAM/storage commands](runbook.md#infrastructure-capacity-and-retention) to investigate 403s.
+
+## Dashboards and alerting
+
+**OT Dash**, UID `dde21982-294c-47be-b5ee-032de07f75a6`, is loaded from
+`dashboards/ot-dashboard.json` by ConfigMap `grafana-dashboards`, label `grafana_dashboard`.
+Secret `grafana-datasources`, label `grafana_datasource`, provisions the datasources.
+Grafana sidecars watch these objects. Datasource UIDs are **prometheusdatasource** and
+**lokidatasource**; preserve them when editing panels/rules. The URLs point to Prometheus
+and the Loki gateway in the same cluster.
+
+The dashboard defaults to the last hour and refreshes every 5 seconds. There is no
+cluster/lane selector. Panels cover node status/CPU/memory/network, API CPU, GraphQL/DB
+rates, cache-hit estimates, top queries, log levels and countries. Each query applies
+its own filters. The cache estimate divides misses by GraphQL requests; it is not
+necessarily an application-wide cache success ratio. Geo panels' `!= "ppp"` filters
+log bodies, not namespaces. See [export/edit instructions](runbook.md#dashboard-and-alert-changes).
+
+Alerting is **Grafana-managed**. Prometheus Alertmanager is disabled and its rendered
+alert/recording rule files are empty. Loki storage/ruler settings alone do not establish
+an alerting route: no Loki rules or Alertmanager destination are defined here.
+
+| Grafana rule | Meaning | Threshold / timing |
+| --- | --- | --- |
+| `High memory` (`fg5dp4ucx5vk0c`) | Node used/total memory, name-based staging exclusion, joined to `up` | Greater than `0.8` (80%) for 10 minutes; evaluation every 5 minutes. |
+| `High CPU load` (`cg5dqp0zx9xq8f`) | 5-minute CPU rate per API pod matching `.*platform-api-.*` | Greater than **0.005 cores (5 millicores)** for 10 minutes; evaluation every 5 minutes. This is not a percentage. |
+
+Both set `noDataState: NoData`, `execErrState: Error`, and notify **OT Slack**, recipient
+`ot-k8s-cluster-alerts`, including resolved messages. Two entries use the same group name
+and folder (`Alert` / `cluster`); verify **both** rules are actually provisioned/evaluating.
+No environment label is added by these rules; confirm how notifications distinguish clusters.
+A contact-point test proves delivery, not rule evaluation or suitable thresholds.
+
+The shared Slack secret's `latest` version is mounted at `/mnt/secrets/slack/slack_token`.
+Grafana's startup wrapper exports `slack_token` for provisioning. No token value belongs
+in Git. Rotation requires **both Grafana instances to restart**, since the process retains
+its startup environment. The top-level `alerting.enabled` is not used as a conditional
+by the custom templates; setting it false is not a documented disable switch.
+
+The [alert runbook](runbook.md#alert-verification-and-response) covers checking, testing,
+responding and silencing. Missing independent monitoring/outage coverage, threshold
+rationale, recovery and ownership are prioritised in the [handover questions](handover/README.md#priority-questions-and-known-gaps).
