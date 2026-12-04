@@ -10,6 +10,31 @@ global:
   # Cluster label attached to the node logs read directly from the syslog file.
   nodeLogsCluster: dev_cluster
 
+blackbox:
+  enabled: true
+
+prometheus:
+  # Test the production website probe from dev without replacing shared scrape jobs.
+  extraScrapeConfigs: |
+    - job_name: website-health
+      scrape_interval: 30s
+      scrape_timeout: 15s
+      metrics_path: /probe
+      params:
+        module: [http_health]
+      static_configs:
+        - targets:
+            - https://platform.opentargets.org/health
+          labels:
+            environment: devcluster
+      relabel_configs:
+        - source_labels: [__address__]
+          target_label: __param_target
+        - source_labels: [__param_target]
+          target_label: instance
+        - target_label: __address__
+          replacement: '{{ .Release.Name }}-blackbox.{{ .Release.Namespace }}.svc:9115'
+
 loki:
   loki:
     storage_config:
