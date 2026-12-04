@@ -10,6 +10,18 @@ global:
   # Cluster label attached to the node logs read directly from the syslog file.
   nodeLogsCluster: dev_cluster
 
+blackbox:
+  enabled: false
+
+grafana:
+  alerting:
+    website-health.yaml:
+      apiVersion: 1
+      # Remove the rule previously provisioned while testing the probe in dev.
+      deleteRules:
+        - orgId: 1
+          uid: eg6974gkxwni8a
+
 loki:
   loki:
     storage_config:

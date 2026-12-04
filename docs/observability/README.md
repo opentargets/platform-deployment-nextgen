@@ -7,13 +7,14 @@ flows through it, and where to change things.
   triage table.
 
 The stack is deployed by ArgoCD from `helm/observability/`. The shared configuration lives in
-`helm/observability/values.yaml`; every value that differs per environment lives in
-`profiles/<environment>/observability.yaml`.
+[helm/observability/values.yaml](../../helm/observability/values.yaml); every value that differs per environment lives in
+[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) or
+[profiles/production/observability.yaml](../../profiles/production/observability.yaml).
 
 ## Components at a glance
 
-The observability chart (`helm/observability/`) depends on four upstream charts. Each is
-pinned to an exact version in `helm/observability/Chart.yaml` and resolved through
+The observability chart (`helm/observability/`) depends on five upstream charts. Each is
+pinned to an exact version in [helm/observability/Chart.yaml](../../helm/observability/Chart.yaml) and resolved through
 `Chart.lock`.
 
 | Chart        | Version | Repository                                           | Provides                                                                           |
@@ -22,6 +23,7 @@ pinned to an exact version in `helm/observability/Chart.yaml` and resolved throu
 | `grafana`    | 10.5.15 | `https://grafana.github.io/helm-charts`              | Grafana, with the dashboard and datasource sidecars                                |
 | `loki`       | 7.0.0   | `https://grafana.github.io/helm-charts`              | Loki in single-binary mode, the nginx gateway, the canary and the memcached caches |
 | `alloy`      | 1.8.0   | `https://grafana.github.io/helm-charts`              | Alloy, which collects and enriches logs                                            |
+| `prometheus-blackbox-exporter` | 12.0.0 | `https://prometheus-community.github.io/helm-charts` | Website health probe, enabled only in production |
 
 Prometheus and Loki each run a single replica. Their PVCs are `30Gi` and `12Gi` on the
 `hyperdisk-balanced` storage class respectively. Loki's data is stored in buckets instead of the PVC.
@@ -44,7 +46,7 @@ flowchart LR
 ```
 
 Prometheus scrapes annotated Services and pods directly via `kubernetes_sd_configs`. For the Platform resources discovery is driven by `prometheus.io/scrape` annotations
-on the Services in `helm/platform/templates/services.yaml`.
+on the Services in [helm/platform/templates/services.yaml](../../helm/platform/templates/services.yaml).
 
 ### Logs
 
@@ -70,7 +72,7 @@ The data uses the `geoip.mmdb` database to enrich the logs with locations based 
 
 Every observability component runs on the dedicated `ops` GKE node pool.
 
-Defined in `terraform/main.tf:162-220`:
+Defined in [terraform/main.tf:162-220](https://github.com/opentargets/platform-deployment-nextgen/blob/73b91428c5c6999bd83ced73464af50074f90120/terraform/main.tf#L161-L193):
 
 - Node pool name: `${var.global_prefix}-ops`
 - Node label: `pool: ops`
@@ -91,21 +93,24 @@ Two ArgoCD `Application` resources manage the stack:
 
 | Application     | File                                   | Cluster                            | Values file                               |
 | --------------- | -------------------------------------- | ---------------------------------- | ----------------------------------------- |
-| `observability` | `argocd/devcluster-observability.yaml` | devcluster (`open-targets-eu-dev`) | `/profiles/devcluster/observability.yaml` |
-| `observability` | `argocd/production-observability.yaml` | production (`open-targets-prod`)   | `/profiles/production/observability.yaml` |
+| `observability` | [argocd/devcluster-observability.yaml](../../argocd/devcluster-observability.yaml) | devcluster (`open-targets-eu-dev`) | [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) |
+| `observability` | [argocd/production-observability.yaml](../../argocd/production-observability.yaml) | production (`open-targets-prod`)   | [profiles/production/observability.yaml](../../profiles/production/observability.yaml) |
 
 Both point at `path: helm/observability` with `targetRevision: main`. Neither defines a
-`syncPolicy` block, so both inherit ArgoCD's default of automated sync with pruning and
-self-healing. A merge to `main` is therefore applied to the cluster without an explicit
-`argocd app sync`.
+`syncPolicy` block, so these manifests do not enable automated sync. After merging to
+`main`, sync the application explicitly. If its live `targetRevision` was changed for
+branch testing, apply the updated Application manifest first; syncing the Helm chart
+does not update the Application's own source settings.
 
 ## Metrics pipeline
 
 ### Scrape jobs
 
-Configured under `prometheus.serverFiles.prometheus.yml.scrape_configs`. The base file
-`helm/observability/values.yaml` defines all ten jobs; the profile files do not redefine
+Configured under [prometheus.serverFiles.prometheus.yml.scrape_configs](../../helm/observability/values.yaml). The base file
+[helm/observability/values.yaml](../../helm/observability/values.yaml) defines all ten jobs; the profile files do not redefine
 the list, because Helm replaces lists wholesale rather than merging them element by element.
+Only production appends the `website-health` job through `prometheus.extraScrapeConfigs` in
+[profiles/production/observability.yaml](../../profiles/production/observability.yaml).
 
 | Job                                 | What it scrapes                                              |
 | ----------------------------------- | ------------------------------------------------------------ |
@@ -116,13 +121,43 @@ the list, because Helm replaces lists wholesale rather than merging them element
 | `kubernetes-service-endpoints`      | Every annotated Service endpoint, at a short interval        |
 | `kubernetes-service-endpoints-slow` | The same endpoints, at a longer interval                     |
 | `prometheus-pushgateway`            | The pushgateway                                              |
-| `kubernetes-services`               | HTTP probes of annotated Services via `blackbox-exporter`    |
 | `kubernetes-pods`                   | Every annotated pod, at a short interval                     |
 | `kubernetes-pods-slow`              | The same pods, at a longer interval                          |
 | `opensearch`                        | OpenSearch's `/_prometheus/metrics` endpoint                 |
+| `website-health`                    | Production website `/health` through Blackbox Exporter, production only |
 
 The `-slow` variants exist to reduce scrape volume: the fast jobs sample frequently for
 short-lived workloads, the slow jobs provide a lower-resolution history for the same targets.
+
+### Website health probe
+
+Blackbox Exporter is disabled by default and enabled only by
+[profiles/production/observability.yaml](../../profiles/production/observability.yaml).
+The dev profile disables the exporter, omits its scrape job, and removes the previously
+provisioned health-check alert.
+It runs on the `ops` pool and is reached through the internal
+`observability-blackbox` Service on port `9115`.
+
+Every 30 seconds, Prometheus scrapes the exporter's `/probe` endpoint, which makes a GET
+request to `https://platform.opentargets.org/health`. The `http_health` module in
+[helm/observability/values.yaml](../../helm/observability/values.yaml) requires valid HTTPS,
+HTTP `200`, and an `OK` response (allowing trailing whitespace). Redirects fail the check.
+The probe times out after 10 seconds; the Prometheus scrape timeout is 15 seconds.
+The probe runs only in the production cluster, with `environment="production"`.
+
+In production Grafana Explore, select Prometheus and query:
+
+```promql
+probe_success{job="website-health", instance="https://platform.opentargets.org/health", environment="production"}
+```
+
+`1` means the check passed; `0` means it failed. Missing data is not a successful check:
+inspect `up{job="website-health"}` and the exporter pod if the series is absent. These
+metrics feed the provisioned Grafana health-check alert described under [Alerting](#alerting).
+
+The probe checks public reachability from inside the production GKE cluster, which also
+hosts the website. Alerting must run outside a failed cluster to notify about that
+cluster's complete outage.
 
 ### Relabel logic
 
@@ -191,12 +226,12 @@ This database is generated using the tool [platform-deployment-ipdb-transformer]
 | Ruler bucket       | `devcluster-loki-gcp-ruler` / `production-loki-gcp-ruler`   |
 | Replication factor | `1`                                                         |
 
-The buckets are created in Terraform (`terraform/main.tf:437-473`) with a 30-day lifecycle
-delete rule, and are exposed as outputs in `terraform/outputs.tf:2-13`.
+The buckets are created in Terraform [`terraform/main.tf:437-473`](https://github.com/opentargets/platform-deployment-nextgen/blob/73b91428c5c6999bd83ced73464af50074f90120/terraform/main.tf#L437-L473) with a 30-day lifecycle
+delete rule, and are exposed as outputs in [terraform/outputs.tf](../../terraform/outputs.tf).
 
 Loki accesses GCS through Workload Identity rather than static keys. The `loki-sa` service
 account is annotated with the GKE service account for the environment
-(`profiles/production/observability.yaml`), and the IAM binding granting
+([profiles/production/observability.yaml](../../profiles/production/observability.yaml)), and the IAM binding granting
 `roles/storage.objectViewer` on the `open-targets-ops` bucket to the node service account
 is defined in `terraform/security.tf:127-133`. That binding is applied only in the
 production project (`count = var.project_id == "open-targets-prod" ? 1 : 0`).
@@ -205,13 +240,13 @@ production project (`count = var.project_id == "open-targets-prod" ? 1 : 0`).
 
 ### OT Dash
 
-The dashboard is defined in the file `helm/observability/dashboards/ot-dashboard.json`. The dashboard uid `dde21982-294c-47be-b5ee-032de07f75a6`.
+The dashboard is defined in the file [helm/observability/dashboards/ot-dashboard.json](../../helm/observability/dashboards/ot-dashboard.json). The dashboard uid `dde21982-294c-47be-b5ee-032de07f75a6`.
 
 It is provisioned by sidecar rather than by a Grafana provisioning file:
 
-1. `helm/observability/templates/configmaps.yaml` creates a ConfigMap containing the
+1. [helm/observability/templates/configmaps.yaml](../../helm/observability/templates/configmaps.yaml) creates a ConfigMap containing the
    dashboard JSON, labelled `grafana_dashboard: ot-dashboard`.
-2. `helm/observability/templates/secrets.yaml` creates a Secret containing the datasource
+2. [helm/observability/templates/secrets.yaml](../../helm/observability/templates/secrets.yaml) creates a Secret containing the datasource
    definitions, labelled `grafana_datasource: ot-dashboard`.
 3. Grafana's dashboard and datasource sidecars watch for those labels and load the contents
    into the running instance.
@@ -260,7 +295,36 @@ always shows the cluster it is deployed in.
 ## Alerting
 
 Grafana provisions the **OT Slack** contact point from
-`grafana.alerting.contactpoints.yaml` in the shared values.
+[grafana.alerting.contactpoints.yaml](../../helm/observability/values.yaml) in the shared values.
+
+The shared `grafana.alerting.rules.yaml` configuration in
+[helm/observability/values.yaml](../../helm/observability/values.yaml) provisions the CPU,
+memory, and **API Error** alerts in both environments.
+The CPU, memory, and API rules belong to the `Alert` group in the `cluster` folder,
+which evaluates every five minutes. **API Error** sends notifications to **OT Slack**
+when the public Platform API's HTTP 5xx percentage, calculated across all replicas
+over the last five minutes, stays above 5% for a five-minute pending period.
+It uses `platform_api_http_requests_total`; HTTP 200 responses containing GraphQL
+errors do not count as failures. The query returns zero when request metrics exist
+but there are no 5xx responses or no recent requests. It has no minimum traffic
+requirement. Missing request metrics and query errors use `NoData` and `Error` states.
+
+These groups are provisioned through Helm. Inspect rule queries and evaluation
+states in Grafana, and add or edit rules in the shared values file before deploying
+through Argo CD. Provisioned groups cannot accept new rules through the Grafana UI.
+
+The **Open Targets platform health check** rule is provisioned only in production through
+`grafana.alerting.website-health.yaml` in
+[profiles/production/observability.yaml](../../profiles/production/observability.yaml).
+It belongs to the separate `Availability` group in the `cluster` folder, evaluates every
+minute, and sends notifications to **OT Slack** when
+`probe_success{job="website-health"}` stays below `1` for five minutes. The query retains
+the `environment` and `instance` labels, identifying the observing cluster and target URL.
+Missing data and query errors retain the exported `NoData` and `Error` states.
+The corresponding file in
+[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml)
+uses `deleteRules` to remove the health-check rule previously deployed for testing,
+so disabling the probe does not leave an active alert querying missing metrics.
 
 Both clusters read `projects/open-targets-eu-dev/secrets/slack-token/versions/latest`.
 The GKE Secret Manager CSI driver mounts it at `/mnt/secrets/slack/slack_token` in
@@ -270,7 +334,7 @@ No Slack token value is stored in Helm values or a chart-managed Kubernetes Secr
 
 The `grafana-sa` Kubernetes service account in namespace `observability` is granted
 `roles/secretmanager.secretAccessor` on that single shared secret by
-`google_secret_manager_secret_iam_member.grafana_slack_token` in `terraform/security.tf`.
+`google_secret_manager_secret_iam_member.grafana_slack_token` in [terraform/security.tf](../../terraform/security.tf).
 Each environment's Terraform state grants its own cluster identity access, including
 production's cross-project access to eu-dev.
 
@@ -279,8 +343,8 @@ order and verification.
 
 ## Environment differences
 
-The shared configuration lives in `helm/observability/values.yaml` and is identical for both
-environments. The profile files override only the following values.
+The shared defaults live in [helm/observability/values.yaml](../../helm/observability/values.yaml).
+The profile files override the following values.
 
 | Setting                        | devcluster                                                    | production                                                  |
 | ------------------------------ | ------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -289,6 +353,7 @@ environments. The profile files override only the following values.
 | Workload Identity GSA          | `devcluster-node@open-targets-eu-dev.iam.gserviceaccount.com` | `production-node@open-targets-prod.iam.gserviceaccount.com` |
 | `cluster` label (node logs)    | `dev_cluster`                                                 | `production`                                                |
 | `cluster` label (pod logs)     | `devcluster`                                                  | `production`                                                |
+| Website probe and health alert | Disabled; previous alert removed | Enabled; `environment="production"` |
 
 The two `cluster` labels are set through `global.cluster` and `global.nodeLogsCluster` in the
 profile, and are substituted into the Alloy configuration in the base file.
@@ -298,11 +363,11 @@ The `local` (minikube) environment has **no** observability deployment. There is
 
 ## Editing the stack
 
-1. Edit `helm/observability/values.yaml` if the change applies to **every** environment. Edit
-   the **profile** file — `profiles/devcluster/observability.yaml` or
-   `profiles/production/observability.yaml` — if it applies to one environment only.
+1. Edit [helm/observability/values.yaml](../../helm/observability/values.yaml) if the change applies to **every** environment. Edit
+   the **profile** file — [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) or
+   [profiles/production/observability.yaml](../../profiles/production/observability.yaml) — if it applies to one environment only.
 2. Keep lists whole. Helm replaces a list instead of merging it element by element, so a
-   profile that redefines `prometheus.serverFiles.prometheus.yml.scrape_configs` loses the
+   profile that redefines [prometheus.serverFiles.prometheus.yml.scrape_configs](../../helm/observability/values.yaml) loses the
    shared list rather than adding to it. The same applies to `tolerations` and `affinity`.
 3. Validate locally:
    ```bash
@@ -310,7 +375,9 @@ The `local` (minikube) environment has **no** observability deployment. There is
    helm template observability helm/observability \
      -f profiles/production/observability.yaml --namespace observability
    ```
-4. Commit and merge to `main`. ArgoCD syncs both environments automatically.
+4. Commit and merge to `main`, then sync the appropriate ArgoCD application. Apply its
+   Application manifest first if you are changing the live target revision back from a
+   test branch to `main`.
 
 ## Out of scope
 
