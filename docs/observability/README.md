@@ -155,7 +155,7 @@ In production Grafana, use `environment="production"` instead.
 
 `1` means the check passed; `0` means it failed. Missing data is not a successful check:
 inspect `up{job="website-health"}` and the exporter pod if the series is absent. These
-metrics provide the input for a Grafana alert; adding the probe does not create an alert rule.
+metrics feed the provisioned Grafana health-check alert described under [Alerting](#alerting).
 
 Each probe checks public reachability from inside its GKE cluster. The production probe
 shares the website's cluster; the dev probe provides a separate observation point. Alerting
@@ -298,6 +298,15 @@ always shows the cluster it is deployed in.
 
 Grafana provisions the **OT Slack** contact point from
 [grafana.alerting.contactpoints.yaml](../../helm/observability/values.yaml) in the shared values.
+
+The shared `grafana.alerting.rules.yaml` configuration in
+[helm/observability/values.yaml](../../helm/observability/values.yaml) provisions the CPU,
+memory, and **Open Targets platform health check** alerts in both environments.
+The health-check rule belongs to the separate `Availability` group in the `cluster` folder,
+evaluates every minute, and sends notifications to **OT Slack** when
+`probe_success{job="website-health"}` stays below `1` for five minutes. The query retains
+the `environment` and `instance` labels, identifying the observing cluster and target URL.
+Missing data and query errors retain the exported `NoData` and `Error` states.
 
 Both clusters read `projects/open-targets-eu-dev/secrets/slack-token/versions/latest`.
 The GKE Secret Manager CSI driver mounts it at `/mnt/secrets/slack/slack_token` in
