@@ -301,7 +301,20 @@ Grafana provisions the **OT Slack** contact point from
 
 The shared `grafana.alerting.rules.yaml` configuration in
 [helm/observability/values.yaml](../../helm/observability/values.yaml) provisions the CPU,
-memory, and **Open Targets platform health check** alerts in both environments.
+memory, **API Error**, and **Open Targets platform health check** alerts in both environments.
+The CPU, memory, and API rules belong to the `Alert` group in the `cluster` folder,
+which evaluates every five minutes. **API Error** sends notifications to **OT Slack**
+when the public Platform API's HTTP 5xx percentage, calculated across all replicas
+over the last five minutes, stays above 5% for a five-minute pending period.
+It uses `platform_api_http_requests_total`; HTTP 200 responses containing GraphQL
+errors do not count as failures. The query returns zero when request metrics exist
+but there are no 5xx responses or no recent requests. It has no minimum traffic
+requirement. Missing request metrics and query errors use `NoData` and `Error` states.
+
+These groups are provisioned through Helm. Inspect rule queries and evaluation
+states in Grafana, and add or edit rules in the shared values file before deploying
+through Argo CD. Provisioned groups cannot accept new rules through the Grafana UI.
+
 The health-check rule belongs to the separate `Availability` group in the `cluster` folder,
 evaluates every minute, and sends notifications to **OT Slack** when
 `probe_success{job="website-health"}` stays below `1` for five minutes. The query retains
