@@ -25,7 +25,7 @@ alerting:
   enabled: true
 
 blackbox:
-  # Each environment profile enables the exporter alongside its website-health scrape job.
+  # The production profile enables the exporter alongside its website-health scrape job.
   enabled: false
   config:
     modules:
@@ -689,62 +689,6 @@ grafana:
                   description: More than 5% of public Platform API requests returned HTTP 5xx over the last five minutes, sustained for a five-minute pending period.
                 labels:
                   source: api
-                isPaused: false
-                notification_settings:
-                  receiver: OT Slack
-          - orgId: 1
-            name: Availability
-            folder: cluster
-            interval: 1m
-            rules:
-              - uid: eg6974gkxwni8a
-                title: Open Targets platform health check
-                condition: C
-                data:
-                  - refId: A
-                    relativeTimeRange:
-                      from: 600
-                      to: 0
-                    datasourceUid: prometheusdatasource
-                    model:
-                      editorMode: code
-                      expr: probe_success{job="website-health"}
-                      instant: true
-                      intervalMs: 1000
-                      legendFormat: __auto
-                      maxDataPoints: 43200
-                      range: false
-                      refId: A
-                  - refId: C
-                    datasourceUid: __expr__
-                    model:
-                      conditions:
-                          - evaluator:
-                              params:
-                                  - 1
-                              type: lt
-                            operator:
-                              type: and
-                            query:
-                              params:
-                                  - C
-                            reducer:
-                              params: []
-                              type: last
-                            type: query
-                      datasource:
-                          type: __expr__
-                          uid: __expr__
-                      expression: A
-                      intervalMs: 1000
-                      maxDataPoints: 43200
-                      refId: C
-                      type: threshold
-                noDataState: NoData
-                execErrState: Error
-                for: 5m
-                annotations: {}
-                labels: {}
                 isPaused: false
                 notification_settings:
                   receiver: OT Slack

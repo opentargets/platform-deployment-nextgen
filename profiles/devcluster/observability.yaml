@@ -11,29 +11,16 @@ global:
   nodeLogsCluster: dev_cluster
 
 blackbox:
-  enabled: true
+  enabled: false
 
-prometheus:
-  # Test the production website probe from dev without replacing shared scrape jobs.
-  extraScrapeConfigs: |
-    - job_name: website-health
-      scrape_interval: 30s
-      scrape_timeout: 15s
-      metrics_path: /probe
-      params:
-        module: [http_health]
-      static_configs:
-        - targets:
-            - https://platform.opentargets.org/health
-          labels:
-            environment: devcluster
-      relabel_configs:
-        - source_labels: [__address__]
-          target_label: __param_target
-        - source_labels: [__param_target]
-          target_label: instance
-        - target_label: __address__
-          replacement: '{{ .Release.Name }}-blackbox.{{ .Release.Namespace }}.svc:9115'
+grafana:
+  alerting:
+    website-health.yaml:
+      apiVersion: 1
+      # Remove the rule previously provisioned while testing the probe in dev.
+      deleteRules:
+        - orgId: 1
+          uid: eg6974gkxwni8a
 
 loki:
   loki:
