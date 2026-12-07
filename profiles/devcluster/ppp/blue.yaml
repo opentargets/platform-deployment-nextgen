@@ -13,7 +13,7 @@ gcp:
 
 release: '26.12'
 webapp:
-  image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-webapp/platform-webapp:26.12-dev.11
+  image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-webapp/platform-webapp:26.12-dev.13
 api:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-api-nextgen/platform-api-nextgen-ppp:26.12.0
 aiapi:
