@@ -11,22 +11,22 @@ gcp:
   ingress: false
   computeClasses: true
 
-release: '26.06'
+release: '26.12'
 webapp:
-  image: europe-west1-docker.pkg.dev/open-targets-eu-dev/ot-ui-apps/ot-ui-apps:0.16.11
+  image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-webapp/platform-webapp:26.12-dev.13
 api:
-  image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-api/platform-api:26.6.2
+  image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-api-nextgen/platform-api-nextgen-ppp:26.12.0
 aiapi:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/ot-ai-api/ot-ai-api:0.0.13
   gcpServiceAccount: production-ppp-aiapi
   secrets:
     openai: projects/open-targets-prod/locations/europe-west1/secrets/openai-token
 clickhouse:
-  image: clickhouse/clickhouse-server:25.8.18.1
-  snapshot: projects/open-targets-eu-dev/global/snapshots/ppp-26061-ch
+  image: clickhouse/clickhouse-server:26.8.2.7
+  snapshot: projects/open-targets-eu-dev/global/snapshots/ppp-2612-ch
 opensearch:
   image: opensearchproject/opensearch:3.5.0
-  snapshot: projects/open-targets-eu-dev/global/snapshots/ppp-26061-os
+  snapshot: projects/open-targets-eu-dev/global/snapshots/ppp-2612-os
 
 resources:
   webapp:
