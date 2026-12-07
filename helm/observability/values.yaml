@@ -25,7 +25,7 @@ alerting:
   enabled: true
 
 blackbox:
-  # The production profile enables the exporter alongside its website-health scrape job.
+  # Each environment profile enables the exporter alongside its website-health scrape job.
   enabled: false
   config:
     modules:

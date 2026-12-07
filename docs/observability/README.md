@@ -23,7 +23,7 @@ pinned to an exact version in [helm/observability/Chart.yaml](../../helm/observa
 | `grafana`    | 10.5.15 | `https://grafana.github.io/helm-charts`              | Grafana, with the dashboard and datasource sidecars                                |
 | `loki`       | 7.0.0   | `https://grafana.github.io/helm-charts`              | Loki in single-binary mode, the nginx gateway, the canary and the memcached caches |
 | `alloy`      | 1.8.0   | `https://grafana.github.io/helm-charts`              | Alloy, which collects and enriches logs                                            |
-| `prometheus-blackbox-exporter` | 12.0.0 | `https://prometheus-community.github.io/helm-charts` | Website health probe, enabled only in production |
+| `prometheus-blackbox-exporter` | 12.0.0 | `https://prometheus-community.github.io/helm-charts` | Production website health probe, running in devcluster and production |
 
 Prometheus and Loki each run a single replica. Their PVCs are `30Gi` and `12Gi` on the
 `hyperdisk-balanced` storage class respectively. Loki's data is stored in buckets instead of the PVC.
@@ -96,11 +96,16 @@ Two ArgoCD `Application` resources manage the stack:
 | `observability` | [argocd/devcluster-observability.yaml](../../argocd/devcluster-observability.yaml) | devcluster (`open-targets-eu-dev`) | [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) |
 | `observability` | [argocd/production-observability.yaml](../../argocd/production-observability.yaml) | production (`open-targets-prod`)   | [profiles/production/observability.yaml](../../profiles/production/observability.yaml) |
 
-Both point at `path: helm/observability` with `targetRevision: main`. Neither defines a
+Both point at `path: helm/observability`. Production follows `main`; dev can temporarily
+follow a feature branch for testing. Neither defines a
 `syncPolicy` block, so these manifests do not enable automated sync. After merging to
 `main`, sync the application explicitly. If its live `targetRevision` was changed for
 branch testing, apply the updated Application manifest first; syncing the Helm chart
 does not update the Application's own source settings.
+
+The deploy targets apply the local Application manifest and then sync the Helm chart
+from its Git revision. They do not upload local chart or profile edits: commit and push
+those changes to the selected branch before running `make deploy-observability-dev`.
 
 ## Metrics pipeline
 
@@ -109,7 +114,8 @@ does not update the Application's own source settings.
 Configured under [prometheus.serverFiles.prometheus.yml.scrape_configs](../../helm/observability/values.yaml). The base file
 [helm/observability/values.yaml](../../helm/observability/values.yaml) defines all ten jobs; the profile files do not redefine
 the list, because Helm replaces lists wholesale rather than merging them element by element.
-Only production appends the `website-health` job through `prometheus.extraScrapeConfigs` in
+Both environments append the `website-health` job through `prometheus.extraScrapeConfigs` in
+[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
 [profiles/production/observability.yaml](../../profiles/production/observability.yaml).
 
 | Job                                 | What it scrapes                                              |
@@ -124,17 +130,16 @@ Only production appends the `website-health` job through `prometheus.extraScrape
 | `kubernetes-pods`                   | Every annotated pod, at a short interval                     |
 | `kubernetes-pods-slow`              | The same pods, at a longer interval                          |
 | `opensearch`                        | OpenSearch's `/_prometheus/metrics` endpoint                 |
-| `website-health`                    | Production website `/health` through Blackbox Exporter, production only |
+| `website-health`                    | Production website `/health` through Blackbox Exporter, checked from both clusters |
 
 The `-slow` variants exist to reduce scrape volume: the fast jobs sample frequently for
 short-lived workloads, the slow jobs provide a lower-resolution history for the same targets.
 
 ### Website health probe
 
-Blackbox Exporter is disabled by default and enabled only by
+Blackbox Exporter is disabled by default and enabled by both
+[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
 [profiles/production/observability.yaml](../../profiles/production/observability.yaml).
-The dev profile disables the exporter, omits its scrape job, and removes the previously
-provisioned health-check alert.
 It runs on the `ops` pool and is reached through the internal
 `observability-blackbox` Service on port `9115`.
 
@@ -143,7 +148,8 @@ request to `https://platform.opentargets.org/health`. The `http_health` module i
 [helm/observability/values.yaml](../../helm/observability/values.yaml) requires valid HTTPS,
 HTTP `200`, and an `OK` response (allowing trailing whitespace). Redirects fail the check.
 The probe times out after 10 seconds; the Prometheus scrape timeout is 15 seconds.
-The probe runs only in the production cluster, with `environment="production"`.
+Both clusters check the production URL. The `environment` label identifies the cluster
+running the probe: `devcluster` or `production`.
 
 In production Grafana Explore, select Prometheus and query:
 
@@ -151,13 +157,16 @@ In production Grafana Explore, select Prometheus and query:
 probe_success{job="website-health", instance="https://platform.opentargets.org/health", environment="production"}
 ```
 
+In dev Grafana, use `environment="devcluster"` instead.
+
 `1` means the check passed; `0` means it failed. Missing data is not a successful check:
 inspect `up{job="website-health"}` and the exporter pod if the series is absent. These
 metrics feed the provisioned Grafana health-check alert described under [Alerting](#alerting).
 
-The probe checks public reachability from inside the production GKE cluster, which also
-hosts the website. Alerting must run outside a failed cluster to notify about that
-cluster's complete outage.
+Each probe checks public reachability from inside its GKE cluster. The production probe
+shares the website's cluster; the dev probe provides a separate observation point.
+Both alert rules notify OT Slack, so an outage may produce notifications from both
+clusters. Alerting must run outside a failed cluster to notify about its complete outage.
 
 ### Relabel logic
 
@@ -313,18 +322,15 @@ These groups are provisioned through Helm. Inspect rule queries and evaluation
 states in Grafana, and add or edit rules in the shared values file before deploying
 through Argo CD. Provisioned groups cannot accept new rules through the Grafana UI.
 
-The **Open Targets platform health check** rule is provisioned only in production through
+The **Open Targets platform health check** rule is provisioned in both environments through
 `grafana.alerting.website-health.yaml` in
+[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
 [profiles/production/observability.yaml](../../profiles/production/observability.yaml).
 It belongs to the separate `Availability` group in the `cluster` folder, evaluates every
 minute, and sends notifications to **OT Slack** when
 `probe_success{job="website-health"}` stays below `1` for five minutes. The query retains
 the `environment` and `instance` labels, identifying the observing cluster and target URL.
 Missing data and query errors retain the exported `NoData` and `Error` states.
-The corresponding file in
-[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml)
-uses `deleteRules` to remove the health-check rule previously deployed for testing,
-so disabling the probe does not leave an active alert querying missing metrics.
 
 Both clusters read `projects/open-targets-eu-dev/secrets/slack-token/versions/latest`.
 The GKE Secret Manager CSI driver mounts it at `/mnt/secrets/slack/slack_token` in
@@ -353,7 +359,7 @@ The profile files override the following values.
 | Workload Identity GSA          | `devcluster-node@open-targets-eu-dev.iam.gserviceaccount.com` | `production-node@open-targets-prod.iam.gserviceaccount.com` |
 | `cluster` label (node logs)    | `dev_cluster`                                                 | `production`                                                |
 | `cluster` label (pod logs)     | `devcluster`                                                  | `production`                                                |
-| Website probe and health alert | Disabled; previous alert removed | Enabled; `environment="production"` |
+| Website probe and health alert | Enabled; `environment="devcluster"` | Enabled; `environment="production"` |
 
 The two `cluster` labels are set through `global.cluster` and `global.nodeLogsCluster` in the
 profile, and are substituted into the Alloy configuration in the base file.
