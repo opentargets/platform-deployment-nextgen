@@ -321,7 +321,7 @@ These groups are provisioned through Helm. Inspect rule queries and evaluation
 states in Grafana, and add or edit rules in the shared values file before deploying
 through Argo CD. Provisioned groups cannot accept new rules through the Grafana UI.
 
-The **Open Targets platform health check** and **Open Targets API health check** rules
+The **Platform health check** and **API health check** rules
 are provisioned in both environments through
 `grafana.alerting.website-health.yaml` in
 [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and

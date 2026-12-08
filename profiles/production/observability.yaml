@@ -64,7 +64,7 @@ grafana:
           interval: 1m
           rules:
             - uid: eg6974gkxwni8a
-              title: Open Targets platform health check
+              title: Platform health check
               condition: C
               data:
                 - refId: A
@@ -115,7 +115,7 @@ grafana:
               notification_settings:
                 receiver: OT Slack
             - uid: platform-api-health
-              title: Open Targets API health check
+              title: API health check
               condition: C
               data:
                 - refId: A
