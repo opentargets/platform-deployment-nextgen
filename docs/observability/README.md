@@ -23,7 +23,7 @@ pinned to an exact version in [helm/observability/Chart.yaml](../../helm/observa
 | `grafana`    | 10.5.15 | `https://grafana.github.io/helm-charts`              | Grafana, with the dashboard and datasource sidecars                                |
 | `loki`       | 7.0.0   | `https://grafana.github.io/helm-charts`              | Loki in single-binary mode, the nginx gateway, the canary and the memcached caches |
 | `alloy`      | 1.8.0   | `https://grafana.github.io/helm-charts`              | Alloy, which collects and enriches logs                                            |
-| `prometheus-blackbox-exporter` | 12.0.0 | `https://prometheus-community.github.io/helm-charts` | Production website health probe, running in devcluster and production |
+| `prometheus-blackbox-exporter` | 12.0.0 | `https://prometheus-community.github.io/helm-charts` | Production website and API health probes, running in devcluster and production |
 
 Prometheus and Loki each run a single replica. Their PVCs are `30Gi` and `12Gi` on the
 `hyperdisk-balanced` storage class respectively. Loki's data is stored in buckets instead of the PVC.
@@ -114,7 +114,7 @@ those changes to the selected branch before running `make deploy-observability-d
 Configured under [prometheus.serverFiles.prometheus.yml.scrape_configs](../../helm/observability/values.yaml). The base file
 [helm/observability/values.yaml](../../helm/observability/values.yaml) defines all ten jobs; the profile files do not redefine
 the list, because Helm replaces lists wholesale rather than merging them element by element.
-Both environments append the `website-health` job through `prometheus.extraScrapeConfigs` in
+Both environments append the `website-health` and `api-health` jobs through `prometheus.extraScrapeConfigs` in
 [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
 [profiles/production/observability.yaml](../../profiles/production/observability.yaml).
 
@@ -131,11 +131,12 @@ Both environments append the `website-health` job through `prometheus.extraScrap
 | `kubernetes-pods-slow`              | The same pods, at a longer interval                          |
 | `opensearch`                        | OpenSearch's `/_prometheus/metrics` endpoint                 |
 | `website-health`                    | Production website `/health` through Blackbox Exporter, checked from both clusters |
+| `api-health`                        | Public production API `/health` through Blackbox Exporter, checked from both clusters |
 
 The `-slow` variants exist to reduce scrape volume: the fast jobs sample frequently for
 short-lived workloads, the slow jobs provide a lower-resolution history for the same targets.
 
-### Website health probe
+### Website and API health probes
 
 Blackbox Exporter is disabled by default and enabled by both
 [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
@@ -143,29 +144,33 @@ Blackbox Exporter is disabled by default and enabled by both
 It runs on the `ops` pool and is reached through the internal
 `observability-blackbox` Service on port `9115`.
 
-Every 30 seconds, Prometheus scrapes the exporter's `/probe` endpoint, which makes a GET
-request to `https://platform.opentargets.org/health`. The `http_health` module in
+Every 30 seconds, Prometheus scrapes the exporter's `/probe` endpoint for two targets:
+
+- Website: [https://platform.opentargets.org/health](https://platform.opentargets.org/health), using the `website-health` job.
+- API: [https://api.platform.opentargets.org/health](https://api.platform.opentargets.org/health), using the `api-health` job.
+
+Each probe makes a GET request. The shared `http_health` module in
 [helm/observability/values.yaml](../../helm/observability/values.yaml) requires valid HTTPS,
 HTTP `200`, and an `OK` response (allowing trailing whitespace). Redirects fail the check.
 The probe times out after 10 seconds; the Prometheus scrape timeout is 15 seconds.
-Both clusters check the production URL. The `environment` label identifies the cluster
+Both clusters check these production URLs. The `environment` label identifies the cluster
 running the probe: `devcluster` or `production`.
 
 In production Grafana Explore, select Prometheus and query:
 
 ```promql
-probe_success{job="website-health", instance="https://platform.opentargets.org/health", environment="production"}
+probe_success{job=~"website-health|api-health", environment="production"}
 ```
 
 In dev Grafana, use `environment="devcluster"` instead.
 
 `1` means the check passed; `0` means it failed. Missing data is not a successful check:
-inspect `up{job="website-health"}` and the exporter pod if the series is absent. These
-metrics feed the provisioned Grafana health-check alert described under [Alerting](#alerting).
+inspect `up{job=~"website-health|api-health"}` and the exporter pod if a series is absent.
+These metrics feed the provisioned Grafana health-check alerts described under [Alerting](#alerting).
 
 Each probe checks public reachability from inside its GKE cluster. The production probe
-shares the website's cluster; the dev probe provides a separate observation point.
-Both alert rules notify OT Slack, so an outage may produce notifications from both
+shares the website and API's cluster; the dev probe provides a separate observation point.
+Health alerts notify OT Slack, so an outage may produce notifications from both
 clusters. Alerting must run outside a failed cluster to notify about its complete outage.
 
 ### Relabel logic
@@ -316,14 +321,16 @@ These groups are provisioned through Helm. Inspect rule queries and evaluation
 states in Grafana, and add or edit rules in the shared values file before deploying
 through Argo CD. Provisioned groups cannot accept new rules through the Grafana UI.
 
-The **Open Targets platform health check** rule is provisioned in both environments through
+The **Open Targets platform health check** and **Open Targets API health check** rules
+are provisioned in both environments through
 `grafana.alerting.website-health.yaml` in
 [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
 [profiles/production/observability.yaml](../../profiles/production/observability.yaml).
-It belongs to the separate `Availability` group in the `cluster` folder, evaluates every
-minute, and sends notifications to **OT Slack** when
-`probe_success{job="website-health"}` stays below `1` for five minutes. The query retains
-the `environment` and `instance` labels, identifying the observing cluster and target URL.
+Both belong to the separate `Availability` group in the `cluster` folder and evaluate
+every minute. Each sends notifications to **OT Slack** when its probe stays below `1`
+for five minutes: `probe_success{job="website-health"}` for the website and
+`probe_success{job="api-health"}` for the API. The queries retain the `environment` and
+`instance` labels, identifying the observing cluster and target URL.
 Missing data and query errors retain the exported `NoData` and `Error` states.
 
 Both clusters read `projects/open-targets-eu-dev/secrets/slack-token/versions/latest`.
@@ -353,7 +360,7 @@ The profile files override the following values.
 | Workload Identity GSA          | `devcluster-node@open-targets-eu-dev.iam.gserviceaccount.com` | `production-node@open-targets-prod.iam.gserviceaccount.com` |
 | `cluster` label (node logs)    | `dev_cluster`                                                 | `production`                                                |
 | `cluster` label (pod logs)     | `devcluster`                                                  | `production`                                                |
-| Website probe and health alert | Enabled; `environment="devcluster"` | Enabled; `environment="production"` |
+| Website/API probes and health alerts | Enabled; `environment="devcluster"` | Enabled; `environment="production"` |
 
 The two `cluster` labels are set through `global.cluster` and `global.nodeLogsCluster` in the
 profile, and are substituted into the Alloy configuration in the base file.
