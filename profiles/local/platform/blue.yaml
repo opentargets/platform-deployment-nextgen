@@ -15,6 +15,8 @@ webapp:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/ot-ui-apps/ot-ui-apps:0.16.7
 api:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-api/platform-api:26.03.0
+  # Scala API: the webapp keeps /api/v4/graphql. Remove when this colour gets a Rust release.
+  legacy: true
 aiapi:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/ot-ai-api/ot-ai-api:0.0.13
   secrets:

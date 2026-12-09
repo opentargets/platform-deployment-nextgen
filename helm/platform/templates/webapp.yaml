@@ -151,13 +151,16 @@ spec:
             - containerPort: {{ include "ports.http" . }}
               name: http
           env:
-            {{- /* With release hostnames a Rust API colour calls its own release's API, whatever its lane.
-                   A legacy (Scala) colour keeps its lane's /api/v4, which the router pins to Scala. */}}
+            {{- /* A Rust API colour calls /graphql: on its own release's API with release hostnames
+                   (whatever its lane), otherwise on its lane's API. A legacy (Scala) colour keeps its
+                   lane's /api/v4, which the router pins to Scala when release hostnames are on. */}}
             - name: WEBAPP_API_URL
-              {{- if and .Values.releaseHosts (not .Values.api.legacy) }}
+              {{- if .Values.api.legacy }}
+              value: https://api.{{ $laneSubdomain }}/api/v4/graphql
+              {{- else if .Values.releaseHosts }}
               value: https://api.{{ include "releaseId" . }}.{{ $subdomain }}/graphql
               {{- else }}
-              value: https://api.{{ $laneSubdomain }}/api/v4/graphql
+              value: https://api.{{ $laneSubdomain }}/graphql
               {{- end }}
             - name: WEBAPP_OPENAI_URL
               value: https://ai.{{ $laneSubdomain }}
