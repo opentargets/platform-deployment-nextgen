@@ -108,7 +108,8 @@ spec:
           port: 443
 
 
-{{- if not $paused }}
+{{- /* A PDB on a single replica allows no evictions: it only blocks node drains (upgrades, scale-down). */}}
+{{- if and (not $paused) (gt (int $chRes.replicas) 1) }}
 ---
 # PodDisruptionBudget for {{ $namespace }} ClickHouse.
 apiVersion: policy/v1

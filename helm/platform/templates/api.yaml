@@ -144,6 +144,8 @@ spec:
         periodSeconds: 60
 
 
+{{- /* A PDB on a single replica allows no evictions: it only blocks node drains (upgrades, scale-down). */}}
+{{- if gt (int $resources.minReplicas) 1 }}
 ---
 # PodDisruptionBudget for {{ $namespace }} API.
 apiVersion: policy/v1
@@ -159,6 +161,7 @@ spec:
   selector:
     matchLabels:
       app: api
+{{- end }}
 {{- end }}
 
 ---
