@@ -11,6 +11,8 @@ gcp:
   ingress: false
   computeClasses: true
 
+paused: true
+
 release: '26.09'
 webapp:
   image: europe-west1-docker.pkg.dev/open-targets-eu-dev/platform-webapp/platform-webapp:26.9.8
