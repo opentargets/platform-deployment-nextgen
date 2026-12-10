@@ -43,8 +43,8 @@ resources:
     minReplicas: 1
     maxReplicas: 5
     requests:
-      memory: 4Gi
-      cpu: 1000m
+      memory: 1Gi
+      cpu: 500m
     limits:
       memory: 10Gi
       cpu: 7500m
