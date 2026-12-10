@@ -15,6 +15,9 @@ gcp:
 # pre-shared-cert annotation, which the router Application ignores (argocd/*-router.yaml).
 # Keep both colours available for validation and rollback during migration.
 stagingEnabled: false
+# One proxy per Deployment: the proxies' one-per-node spread would otherwise hold the apps
+# pool at two nodes (the autoscaler can't put both replicas on one node).
+replicas: 1
 frontend:
   enabled: true
 # Release hostnames (<YYMM>.<subdomain>, api.<YYMM>.<subdomain>): see docs/release-subdomains.md.

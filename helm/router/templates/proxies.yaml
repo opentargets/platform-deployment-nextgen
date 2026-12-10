@@ -132,7 +132,8 @@ spec:
     - port: 8080
       targetPort: 8080
   type: ClusterIP
-{{- if gt (int $.Values.replicas) 0 }}
+{{- /* A PDB on a single replica allows no evictions: it only blocks node drains (upgrades, scale-down). */}}
+{{- if gt (int $.Values.replicas) 1 }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
