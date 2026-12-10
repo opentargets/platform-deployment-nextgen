@@ -57,7 +57,7 @@ metadata:
   name: {{ .name }}-proxy
   namespace: {{ $namespace }}
 spec:
-  replicas: {{ $.Values.replicas | default 2 }}
+  replicas: {{ $.Values.replicas }}
   strategy:
     rollingUpdate:
       maxUnavailable: 0
@@ -132,6 +132,7 @@ spec:
     - port: 8080
       targetPort: 8080
   type: ClusterIP
+{{- if gt (int $.Values.replicas) 0 }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -143,6 +144,7 @@ spec:
   selector:
     matchLabels:
       app: {{ .name }}-proxy
+{{- end }}
 {{- end }}
 
 

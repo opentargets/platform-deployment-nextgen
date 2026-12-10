@@ -98,8 +98,8 @@
     },
     "replicas": {
       "type": "integer",
-      "minimum": 1,
-      "description": "Replica count for each nginx proxy Deployment. Defaults to 2 for zero-downtime rolling updates and PDB coverage."
+      "minimum": 0,
+      "description": "Replica count for each nginx proxy Deployment. Defaults to 2 for zero-downtime rolling updates and PDB coverage; 0 parks the router (no nginx pods)."
     },
     "names": {
       "type": "object",

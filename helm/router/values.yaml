@@ -21,6 +21,7 @@ dnsNamespaceOverride: ""
 # rrdatas and rrdatasRefs are mutually exclusive, so an adopted record must keep
 # using rrdatas to match what's already live.
 dnsTargetOverride: ""
+# Per proxy Deployment; 0 parks the router (no nginx pods).
 replicas: 2
 names:
   # Adopts a pre-existing ComputeAddress instead of provisioning a new one.

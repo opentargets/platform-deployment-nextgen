@@ -10,6 +10,8 @@ stagingEnabled: false
 # Keep PPP's existing frontend untouched until its cutover is planned separately.
 frontend:
   enabled: false
+# PPP is parked on devcluster (both colours paused): no nginx proxies either.
+replicas: 0
 # Release hostnames: platform only. The ApplicationSet requires this key.
 releaseHosts:
   enabled: false
