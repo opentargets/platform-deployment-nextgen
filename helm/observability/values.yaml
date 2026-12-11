@@ -24,6 +24,36 @@ alerting:
     slack-token: projects/open-targets-eu-dev/secrets/slack-token
   enabled: true
 
+blackbox:
+  # Each environment profile enables the exporter alongside its health scrape jobs.
+  enabled: false
+  config:
+    modules:
+      http_health:
+        prober: http
+        timeout: 10s
+        http:
+          method: GET
+          preferred_ip_protocol: ip4
+          valid_status_codes: [200]
+          follow_redirects: false
+          fail_if_not_ssl: true
+          fail_if_body_not_matches_regexp:
+            - '^OK\s*$'
+  nodeSelector:
+    pool: ops
+  tolerations:
+    - key: workload
+      operator: Equal
+      value: ops
+      effect: NoSchedule
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
 prometheus:
   alertmanager:
     enabled: false
@@ -546,11 +576,6 @@ grafana:
                 isPaused: false
                 notification_settings:
                   receiver: OT Slack
-          - orgId: 1
-            name: Alert
-            folder: cluster
-            interval: 5m
-            rules:
               - uid: cg5dqp0zx9xq8f
                 title: High CPU load
                 condition: C
@@ -603,7 +628,6 @@ grafana:
                 isPaused: false
                 notification_settings:
                   receiver: OT Slack
-
 
 loki:
   loki:
