@@ -311,27 +311,29 @@ always shows the cluster it is deployed in.
 Grafana provisions the **OT Slack** contact point from
 [grafana.alerting.contactpoints.yaml](../../helm/observability/values.yaml) in the shared values.
 
-The shared `grafana.alerting.rules.yaml` configuration in
-[helm/observability/values.yaml](../../helm/observability/values.yaml) provisions the CPU
-and memory alerts in both environments. These rules belong to the `Alert` group in
-the `cluster` folder, which evaluates every five minutes, and notify **OT Slack**.
-Missing metrics and query errors use `NoData` and `Error` states.
+The following alerts are provisioned in both environments:
+
+- **CPU and memory alerts**:
+  - Configuration: `grafana.alerting.rules.yaml` in the shared
+    [helm/observability/values.yaml](../../helm/observability/values.yaml).
+  - Evaluation: every five minutes, in the `Alert` group in the `cluster` folder.
+  - Notifications: **OT Slack**.
+  - Missing metrics and query errors: `NoData` and `Error` states, respectively.
+- **Platform health check** and **API health check**:
+  - Configuration: `grafana.alerting.website-health.yaml` in
+    [profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
+    [profiles/production/observability.yaml](../../profiles/production/observability.yaml).
+  - Evaluation: every minute, in the separate `Availability` group in the `cluster` folder.
+  - Notifications: **OT Slack** when the corresponding probe stays below `1` for five minutes.
+  - Website query: `probe_success{job="website-health"}`.
+  - API query: `probe_success{job="api-health"}`.
+  - Labels: the queries retain `environment` and `instance`, identifying the observing
+    cluster and target URL.
+  - Missing data and query errors: the exported `NoData` and `Error` states, respectively.
 
 These groups are provisioned through Helm. Inspect rule queries and evaluation
 states in Grafana, and add or edit rules in the shared values file before deploying
 through Argo CD. Provisioned groups cannot accept new rules through the Grafana UI.
-
-The **Platform health check** and **API health check** rules
-are provisioned in both environments through
-`grafana.alerting.website-health.yaml` in
-[profiles/devcluster/observability.yaml](../../profiles/devcluster/observability.yaml) and
-[profiles/production/observability.yaml](../../profiles/production/observability.yaml).
-Both belong to the separate `Availability` group in the `cluster` folder and evaluate
-every minute. Each sends notifications to **OT Slack** when its probe stays below `1`
-for five minutes: `probe_success{job="website-health"}` for the website and
-`probe_success{job="api-health"}` for the API. The queries retain the `environment` and
-`instance` labels, identifying the observing cluster and target URL.
-Missing data and query errors retain the exported `NoData` and `Error` states.
 
 Both clusters read `projects/open-targets-eu-dev/secrets/slack-token/versions/latest`.
 The GKE Secret Manager CSI driver mounts it at `/mnt/secrets/slack/slack_token` in
