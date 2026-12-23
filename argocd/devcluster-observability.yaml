@@ -7,7 +7,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/opentargets/platform-deployment-nextgen.git
-    targetRevision: more-alerts
+    targetRevision: main
     path: helm/observability
     helm:
       valueFiles:
