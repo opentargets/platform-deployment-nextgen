@@ -11,5 +11,8 @@ dependencies:
 - name: alloy
   repository: https://grafana.github.io/helm-charts
   version: 1.8.0
-digest: sha256:c3dadb54656a78cfbcee469adf94f6b2bdbfc1a420e27152c679f7b18ea9f2d6
-generated: "2026-08-25T14:01:31.306523109+01:00"
+- name: prometheus-blackbox-exporter
+  repository: https://prometheus-community.github.io/helm-charts
+  version: 12.0.0
+digest: sha256:3df79a71305a02ed51f3dfc3f716b9646c1c7865804628fef95753e1ded9e585
+generated: "2026-12-04T10:53:05.079383Z"
